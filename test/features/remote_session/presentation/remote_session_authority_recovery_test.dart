@@ -159,8 +159,13 @@ void main() {
       expect(bloc.state, isA<RemoteSessionIdle>());
     });
 
+    // Prompt 46 changed this policy (R2 of the Prompt 44 audit). Before it,
+    // no re-read was ever stacked on a read in flight, however long that read
+    // hung. Now a read holds the re-reads back only while it is young (4 s),
+    // and never more than three reads are on the wire.
     test('8. socket back with the read still pending: no retry is stacked on '
-        'it, and its answer confirms', () async {
+        'it while it is young, the reads stay bounded once it hangs, and its '
+        'answer confirms', () async {
       await reachConfirmedActive();
       await channel(up: false);
       await channel(up: true);
@@ -169,8 +174,17 @@ void main() {
       bloc.add(const RemoteSessionSyncRequested());
       await settle();
 
-      await elapse(const Duration(seconds: 30));
+      await elapse(const Duration(seconds: 3));
       expect(repository.currentCount, reads + 1);
+
+      // A second at a time: each re-read schedules the next from its turn.
+      for (var second = 3; second < 30; second++) {
+        await elapse(const Duration(seconds: 1));
+      }
+      expect(
+        repository.currentCount,
+        reads + RemoteSessionBloc.defaultMaxReadsOnTheWire,
+      );
       expect(confirmed(), isFalse);
 
       gate.complete();
