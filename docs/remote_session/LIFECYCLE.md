@@ -2487,3 +2487,39 @@ activation_rest_recovery_test (app)          9  every bloc and coordinator:
                                                 new assistance (2nd consent)
 remote_session_http_contract_test           +5  the status kept in ServerFailure
 ```
+
+### Seen on a device (Prompt 47)
+
+**Not validated on the T10A yet.** The isolated harness was built and reached:
+backend `main` 7eb1c9d (git archive, own `npm ci`, `127.0.0.1:3200`,
+`REMOTE_SESSION_DISCONNECT_GRACE_MS=20000`, TTL 120 s), disposable PostgreSQL
+(embedded-postgres, port 55447), `fault_relay.js` for the tablet on 3010 behind
+the existing Public dev-tunnel forward and a second one for the web on 3030,
+the web console `main` 2ebe4dd on `localhost:5173`, and a test copy of this
+branch (`…p47test`) enrolled against it and connected. The scenarios A–I need
+the accessibility service enabled and PERMITIR plus the screen-sharing dialog
+by hand for each assistance; that was not possible in this session, so the
+harness was torn down and the test app uninstalled. Faults planned per
+scenario: B `failNextCurrent 1` armed after CONNECTING, C `holdCurrentMs 20000`
+(a real receive timeout), D the same hold with the re-read confirming first,
+E `failCurrentMs` + `cutMs` on the web relay (SYSTEM after 20 s), F FINALIZAR
+during `failCurrentMs`, G `failNextCurrent 1` + a 5 s Wi-Fi cut, H
+`failCurrentMs 150000` before the session is created (TTL), I a normal new
+assistance.
+
+### Residual risks (Prompt 47)
+
+* **Physical validation pending** (above): the policy is covered by Dart unit
+  and app-level tests only.
+* **Giving up after 135 s** leaves a session whose activation was never read
+  in CONNECTING (screen shared, no command) until the next cue, if REST stays
+  down that long with the socket up. Nothing is granted; a closure still
+  arrives over the socket.
+* **A refused read ends the pursuit.** A transient `403` or `401` from
+  something in front of the backend (a tunnel, a proxy) is not repeated; the
+  next cue — a reconnection, another event, REINTENTAR — reads again.
+* **`remote-session:created` is covered too**, not only the activation: both
+  are the first confirmation of a session, and the same failure lost both.
+* **A plain sync without a candidate** (the socket coming back on Idle, the
+  request reaching ACCEPTED) that fails is still not repeated: with nothing
+  named there is nothing bounded to pursue; the next cue reads again.
