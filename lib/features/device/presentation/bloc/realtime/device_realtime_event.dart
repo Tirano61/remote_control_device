@@ -67,3 +67,15 @@ final class _HeartbeatStalled extends DeviceRealtimeEvent {
   @override
   List<Object?> get props => [watch];
 }
+
+/// Android reported a change of its default network. A hint, see
+/// [NetworkAvailabilityChange]: it may start a connection attempt early and
+/// never grants anything.
+final class _NetworkChanged extends DeviceRealtimeEvent {
+  const _NetworkChanged(this.change);
+
+  final NetworkAvailabilityChange change;
+
+  @override
+  List<Object?> get props => [change];
+}

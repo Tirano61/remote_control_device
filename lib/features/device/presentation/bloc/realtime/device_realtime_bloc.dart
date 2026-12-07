@@ -11,6 +11,7 @@ import 'package:remote_control_device/features/device/domain/entities/device_rea
 import 'package:remote_control_device/features/device/domain/realtime/device_realtime_client.dart';
 import 'package:remote_control_device/features/device/domain/realtime/device_realtime_signal.dart';
 import 'package:remote_control_device/features/device/domain/realtime/heartbeat_watchdog.dart';
+import 'package:remote_control_device/features/device/domain/realtime/network_availability.dart';
 import 'package:remote_control_device/features/device/domain/realtime/realtime_heartbeat_policy.dart';
 import 'package:remote_control_device/features/device/domain/usecases/renew_device_token.dart';
 
@@ -125,6 +126,39 @@ part 'device_realtime_state.dart';
 /// The watch belongs to the connection: every connection starts one, and
 /// every loss, stop and generation ends it, so a timer or a `PING` of a
 /// previous connection cannot speak for the current one.
+///
+/// ## The network coming back
+///
+/// A lost transport is retried by socket_io_client on its own backoff: 2 s,
+/// doubling, ±50 %, up to 20 s. A cut of a few seconds leaves it waiting for an
+/// attempt several seconds away when the Wi-Fi returns; on the T10A it sat
+/// 9.3 s with the Wi-Fi associated and REST answering (R1 of the Prompt 44
+/// audit). Android says when a default network appears
+/// ([NetworkAvailabilityMonitor]), and that is used to start the attempt now:
+///
+/// ```text
+/// network available / validated while...
+///   connected                          nothing to do
+///   heartbeat overdue                  a new socket replaces the silent one
+///   the transport waiting its backoff  a new socket, current token, at once
+///   an attempt on its way              let it finish; if it fails, the next
+///                                      one starts at once instead of on the
+///                                      backoff
+///   a login in flight                  it opens the next socket
+///   the retry after a login that could
+///     not reach the backend            the login, at once
+///   any other retry of this bloc       untouched: the backend asked to wait
+/// ```
+///
+/// One expedited attempt per network event, and never two within
+/// [networkReconnectSpacing]: a network that comes back and is still unusable
+/// costs one attempt, after which the transport's backoff runs again from its
+/// first step. The replaced socket is released before the new one is built —
+/// one Manager, one set of listeners, a new client generation — and the new
+/// socket presents the token the store holds now. Nothing else changes: the
+/// handshake still decides, the state is not `Connected` until it accepts,
+/// and the remote session is still confirmed only by a REST read made after
+/// that. A network event grants nothing.
 class DeviceRealtimeBloc
     extends Bloc<DeviceRealtimeEvent, DeviceRealtimeState> {
   DeviceRealtimeBloc({
@@ -137,6 +171,9 @@ class DeviceRealtimeBloc
     TimerFactory timerFactory = systemTimerFactory,
     DateTime Function() clock = DateTime.now,
     HeartbeatWatchdog? heartbeatWatchdog,
+    NetworkAvailabilityMonitor networkMonitor =
+        const SilentNetworkAvailabilityMonitor(),
+    Duration networkReconnectSpacing = defaultNetworkReconnectSpacing,
   }) : assert(recoveryBackoff.isNotEmpty, 'the backoff needs a step'),
        _client = client,
        _tokenStore = tokenStore,
@@ -147,6 +184,7 @@ class DeviceRealtimeBloc
        _timerFactory = timerFactory,
        _clock = clock,
        _watchdog = heartbeatWatchdog ?? HeartbeatWatchdog(),
+       _networkReconnectSpacing = networkReconnectSpacing,
        super(const DeviceRealtimeDisconnected()) {
     on<DeviceRealtimeStartRequested>(_onStartRequested);
     on<DeviceRealtimeStopRequested>(_onStopRequested);
@@ -154,8 +192,12 @@ class DeviceRealtimeBloc
     on<_RetryDue>(_onRetryDue);
     on<_HeartbeatOverdue>(_onHeartbeatOverdue);
     on<_HeartbeatStalled>(_onHeartbeatStalled);
+    on<_NetworkChanged>(_onNetworkChanged);
 
     _signals = _client.signals.listen((signal) => add(_SignalReceived(signal)));
+    _network = networkMonitor.changes.listen(
+      (change) => add(_NetworkChanged(change)),
+    );
   }
 
   /// Delays before the second, third, fourth... recovery since the last stable
@@ -170,6 +212,11 @@ class DeviceRealtimeBloc
   /// again.
   static const Duration defaultStableConnectionPeriod = Duration(seconds: 30);
 
+  /// The shortest time between two attempts started because the network came
+  /// back. Android reports `available` and then `validated` about a second
+  /// apart; the second one only counts if the first one's attempt failed.
+  static const Duration defaultNetworkReconnectSpacing = Duration(seconds: 1);
+
   final DeviceRealtimeClient _client;
   final DeviceTokenStore _tokenStore;
   final RenewDeviceToken _renewDeviceToken;
@@ -179,10 +226,25 @@ class DeviceRealtimeBloc
   final TimerFactory _timerFactory;
   final DateTime Function() _clock;
   final HeartbeatWatchdog _watchdog;
+  final Duration _networkReconnectSpacing;
 
   static const String _loggerName = 'realtime';
 
   late final StreamSubscription<DeviceRealtimeSignal> _signals;
+  late final StreamSubscription<NetworkAvailabilityChange> _network;
+
+  /// The network came back while an attempt was on its way: if that attempt
+  /// fails, the next one starts at once instead of on the transport's
+  /// backoff. At most one such attempt per network event.
+  bool _reconnectAfterAttempt = false;
+
+  /// When the last attempt started because of the network was made, to keep
+  /// two of them at least [_networkReconnectSpacing] apart.
+  DateTime? _lastNetworkReconnect;
+
+  /// The pending [_retryTimer] is the retry of a login that could not reach
+  /// the backend: the one retry a network coming back may bring forward.
+  bool _retryAwaitsNetwork = false;
 
   /// See the class documentation. Never decreases.
   int _generation = 0;
@@ -259,6 +321,7 @@ class DeviceRealtimeBloc
     switch (event.signal) {
       case RealtimeConnected(:final heartbeat):
         _hasConnected = true;
+        _reconnectAfterAttempt = false;
         _cancelRetry();
         _connectedSince = _clock();
         _watchHeartbeat(heartbeat);
@@ -286,6 +349,16 @@ class DeviceRealtimeBloc
         // The package retries this one itself, with the same socket.
         _noteConnectionLost();
         emit(_failureState());
+        if (_reconnectAfterAttempt) {
+          // The attempt that was on its way when the network came back has
+          // failed. The next one is not left to the backoff.
+          _reconnectAfterAttempt = false;
+          _log(
+            'the attempt under way when the network came back failed: '
+            'reconnecting now',
+          );
+          _reconnectForNetwork(emit);
+        }
 
       case RealtimeReconnectAttempt():
         emit(_attemptState());
@@ -294,11 +367,13 @@ class DeviceRealtimeBloc
       case RealtimeServerDisconnected():
       case RealtimeConnectFailed(transportRetrying: false):
         // The socket is gone and nothing will open another one but this bloc.
+        _reconnectAfterAttempt = false;
         _noteConnectionLost();
         await _recover(emit, renew: true);
 
       case RealtimeHandshakeUnavailable():
         // Gone too, but the token was not judged: keep it, renew nothing.
+        _reconnectAfterAttempt = false;
         _noteConnectionLost();
         await _recover(emit, renew: false);
     }
@@ -400,6 +475,108 @@ class DeviceRealtimeBloc
     );
     _noteConnectionLost();
     emit(const DeviceRealtimeReconnecting());
+    _client.connect(token);
+  }
+
+  // ------------------------------------------------------------- network
+
+  Future<void> _onNetworkChanged(
+    _NetworkChanged event,
+    Emitter<DeviceRealtimeState> emit,
+  ) async {
+    final change = event.change;
+    // Nothing is wanted: no channel to hurry.
+    if (_activeToken == null) return;
+    if (!change.mayReconnect) {
+      // Losing the network decides nothing here: the transport, or the
+      // heartbeat watchdog, says when the connection is gone.
+      _log('network lost');
+      return;
+    }
+
+    final current = state;
+    switch (current) {
+      case DeviceRealtimeConnected():
+      case DeviceRealtimeDisconnected():
+        return;
+      case DeviceRealtimeHeartbeatOverdue():
+        // The socket has been silent past its limit and a network has just
+        // appeared: the silent socket rode on the one that went. The stall
+        // backstop would replace it later; it is replaced now.
+        _log(
+          'network ${change.name} while the heartbeat is overdue: a new '
+          'socket replaces the silent one',
+        );
+        _noteConnectionLost();
+        _reconnectForNetwork(emit);
+        return;
+      case DeviceRealtimeConnecting():
+      case DeviceRealtimeReconnecting():
+      case DeviceRealtimeConnectionError():
+        break;
+    }
+
+    // A login in flight opens the next socket when it answers.
+    if (_renewing) return;
+    if (_retryTimer != null) {
+      if (!_retryAwaitsNetwork) {
+        // The backend refused, or said it could not check the token: it is
+        // the backend that asked to wait, not the network.
+        _log('network ${change.name}: the pending retry is not brought forward');
+        return;
+      }
+      if (!_networkReconnectAllowed()) return;
+      _log('network ${change.name}: the login that could not reach the '
+          'backend is retried now');
+      _lastNetworkReconnect = _clock();
+      _cancelRetry();
+      await _renewAndReconnect(emit);
+      return;
+    }
+
+    switch (_client.transportPhase) {
+      case RealtimeTransportPhase.connected:
+      case RealtimeTransportPhase.none:
+        return;
+      case RealtimeTransportPhase.attempting:
+        _reconnectAfterAttempt = true;
+        _log(
+          'network ${change.name} during a connection attempt: if it fails, '
+          'the next one starts at once',
+        );
+      case RealtimeTransportPhase.waiting:
+        if (!_networkReconnectAllowed()) {
+          // The attempt made for the previous event is on its way, or has
+          // just failed and the transport is retrying it on its first step.
+          _reconnectAfterAttempt = true;
+          return;
+        }
+        _log(
+          'network ${change.name} while the transport waits on its backoff: '
+          'reconnecting now',
+        );
+        _reconnectForNetwork(emit);
+    }
+  }
+
+  bool _networkReconnectAllowed() {
+    final last = _lastNetworkReconnect;
+    return last == null ||
+        _clock().difference(last) >= _networkReconnectSpacing;
+  }
+
+  /// A new socket now, with the token the store holds now. The previous one
+  /// is released by the client first: one Manager, one set of listeners.
+  void _reconnectForNetwork(Emitter<DeviceRealtimeState> emit) {
+    _reconnectAfterAttempt = false;
+    final token = _tokenStore.token;
+    if (token == null) {
+      // Authorisation is being withdrawn; the session stops the channel.
+      return;
+    }
+    _lastNetworkReconnect = _clock();
+    _activeToken = token;
+    emit(_attemptState());
     _client.connect(token);
   }
 
@@ -526,7 +703,7 @@ class DeviceRealtimeBloc
         case DeviceTokenRenewalUnavailable():
           // Nothing was learnt about the credential, so it stays where it is
           // and the attempt is repeated on a slow timer.
-          _scheduleRetry(_reauthRetryDelay);
+          _scheduleRetry(_reauthRetryDelay, awaitsNetwork: true);
           emit(const DeviceRealtimeConnectionError());
       }
     } finally {
@@ -549,6 +726,8 @@ class DeviceRealtimeBloc
   void _beginGeneration() {
     _generation++;
     _renewing = false;
+    _reconnectAfterAttempt = false;
+    _lastNetworkReconnect = null;
     _cancelRetry();
     _connectedSince = null;
     _watchdog.stop();
@@ -573,8 +752,13 @@ class DeviceRealtimeBloc
       ? const DeviceRealtimeReconnecting()
       : const DeviceRealtimeConnectionError();
 
-  void _scheduleRetry(Duration delay, {bool renew = true}) {
+  void _scheduleRetry(
+    Duration delay, {
+    bool renew = true,
+    bool awaitsNetwork = false,
+  }) {
     _retryTimer?.cancel();
+    _retryAwaitsNetwork = awaitsNetwork;
     final generation = _generation;
     _retryTimer = _timerFactory(delay, () {
       if (!isClosed) add(_RetryDue(generation, renew: renew));
@@ -584,6 +768,7 @@ class DeviceRealtimeBloc
   void _cancelRetry() {
     _retryTimer?.cancel();
     _retryTimer = null;
+    _retryAwaitsNetwork = false;
   }
 
   /// A connection that had stayed up for [_stableConnectionPeriod] earns the
@@ -603,6 +788,7 @@ class DeviceRealtimeBloc
   @override
   Future<void> close() async {
     _beginGeneration();
+    await _network.cancel();
     await _signals.cancel();
     await _client.dispose();
     return super.close();
