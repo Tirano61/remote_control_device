@@ -255,6 +255,13 @@ socket back                         ──> still suspended, NOT rejoined; GET s
                                         (Idle(interrupted: true))
   GET fails, times out, 401, 5xx    ──> stays suspended; next re-read scheduled;
                                         grace keeps running
+remote-session:created / :active,
+  socket up, its GET fails          ──> nothing changes (CONNECTING stays
+                                        CONNECTING: no command), the same
+                                        re-reads until a GET that left after
+                                        the event reaches the backend; no
+                                        grace, at most 135 s (Prompt 47, see
+                                        Activation recovery)
 remote-session:closed               ──> ClosedRemotely at once, as always
 FINALIZAR while suspended           ──> the user's end: EndedLocally(userRequest),
                                         POST close (endedBy DEVICE, correct)
@@ -2330,5 +2337,153 @@ and the REST read after the next PING confirmed it again, as in Prompt 42.
   of the first session: the read caused by `remote-session:active` hit a 10 s
   connect timeout and the tablet stayed CONNECTING until the next cue). It is
   older than this prompt and fails safe (no control), but it delays control.
+  Fixed in Prompt 47: see
+  [Activation recovery](#activation-recovery-after-a-failed-read-prompt-47).
 * **Below Android 7.0**, or if the callback cannot be registered, nothing is
   reported and the transport's backoff stays in charge, as before.
+
+## Activation recovery after a failed read (Prompt 47)
+
+Found on the T10A during Prompt 46: the technician's `/activate` committed, the
+tablet received `remote-session:active`, and the one `GET /current` it caused
+hit a 10 s connect timeout. The socket stayed up and nothing else happened, so
+the tablet stayed CONNECTING: the screen was shared, every command was refused
+`session_not_active`, until some other cue happened to read again. Nothing was
+granted that should not have been; control was simply withheld from a
+legitimate assistance.
+
+### Cause
+
+Every cue (`remote-session:created`, `:active`, `:closed`, the socket coming
+back, `ACCEPTED`) causes exactly one read. Since Prompt 38 a failed read is
+repeated only for a **suspended** live session: `_ensureRetry`,
+`_onAuthorityRetryDue`, `_onReadReleased` and `onChange` all required
+`RemoteSessionLive && isSuspended`. A failed read keeps whatever the state was
+(Prompt 41: a failure never upgrades and never takes away), and a confirmed
+CONNECTING is not suspended — so the cue was lost. The same held for
+`remote-session:created` on `Idle`: the session stayed unseen until the
+backend's CONNECTING TTL closed it.
+
+Reproduced before the fix (`remote_session_activation_recovery_test`, group
+*reproduction*): 503, 500, a network timeout and a read that never answers —
+4/4 made no second read in 30 s. End to end (`activation_rest_recovery_test`),
+5 of 9 failed on the old bloc; the 4 that passed are the guards (401, FINALIZAR,
+Wi-Fi cut, revocation).
+
+### First confirmation is not a suspension
+
+```text
+                       suspended session (P38)        pending cue (P47)
+what is in doubt       a grant already made           a grant not made yet
+control meanwhile      refused (suspended)            refused (CONNECTING, or
+                                                      whatever was held)
+video meanwhile        held back by the native gate   unchanged: a confirmed
+                                                      CONNECTING keeps sharing,
+                                                      an unconfirmed one does not
+grace period           75 s, then ended here          none: giving up ends
+                                                      nothing
+re-reads               2, 4, 8, 8... s                the same timer and steps
+bound                  the grace                      135 s from the cue
+```
+
+Giving up on a cue is safe because the socket is up — that is the only case
+where a cue exists without a suspension — and a closure still reaches the
+tablet over it. If the socket goes down meanwhile, the session becomes
+suspended and the Prompt 38 rules take over (with the cue still pending).
+
+### Policy (`RemoteSessionBloc._cue`)
+
+```text
+remote-session:created (any id)
+remote-session:active (the session held, not ACTIVE-and-confirmed,
+  not over)                       ──> the cue is remembered with the number
+                                      of the last read that left before it,
+                                      then /current is read as before
+a read that left after the cue
+  reaches the backend             ──> settled, whatever it answers; the answer
+                                      is weighed like any other (P41, P45)
+it fails: network, timeout, 5xx,
+  408, 429, an unreadable body,
+  a 401 whose renewal could not
+  reach the backend               ──> still pending: next re-read on the
+                                      backoff (2, 4, 8, 8... s)
+it is refused: 401 after a fresh
+  token, login 401 DEVICE_CREDENTIAL_
+  REJECTED, 403, 400, 404, 409,
+  any other 4xx, a storage failure ──> dropped: asking again would be refused
+                                      again; the next cue reads again
+FINALIZAR, remote-session:closed
+  for it, the session over by any
+  other proof, the identity reset,
+  the bloc closed                 ──> dropped, re-reads stopped
+135 s after the cue               ──> dropped; the state stays what it was
+the same cue again while a young
+  read that left after it is on
+  the wire                        ──> no read: that one answers it
+```
+
+* **One scheduler.** The cue is a second reason for the Prompt 38 re-reads
+  (`_needsReread` = suspended live session *or* pending cue): the same
+  `_retryTimer`, backoff and attempt counter, the Prompt 46 patience (a read
+  older than 4 s no longer holds the re-reads back) and the bound of three
+  reads on the wire. A session both suspended and named by a cue gets one
+  chain, not two.
+* **No jitter.** A cue is one device's, about one session, caused by its own
+  technician: tablets are not synchronised by it, and 8 s is the steady pace.
+  The bound and the budget limit what a dead REST path costs: 19 reads
+  in 135 s, never more than three at once.
+* **135 s** = the backend's CONNECTING TTL (120 s, `REMOTE_SESSION_CONNECTING_
+  TTL_MS`) + 15 s, the same margin as the 75 s grace: a session announced by
+  its creation is closed by the backend within the TTL, and one backoff step
+  plus a round trip later the re-read sees it. No backend timestamp is
+  compared with the tablet's clock.
+* **401 / 403.** `/current` only documents `401`. A 401 that reaches the bloc
+  has already been through `AuthenticatedDeviceRequest`: the token was
+  renewed and the repeat was refused too, or the login rejected the
+  credential (the identity is being withdrawn: reset). Neither is helped by
+  asking again. A `403` is outside `/current`'s contract — an inactive device
+  (the backend's defensive check) or something in front of it — and is
+  refused, not failed. To tell it from a `503` without reading a message,
+  `ServerFailure` now carries the HTTP status (`statusCode`); equality and
+  the UI are unchanged.
+
+### What it does not change
+
+* **Nothing is granted by the event or by the retry.** The read is the same
+  read; confirmation still needs the socket up since before it left, the
+  newest answer (P41) and the held record written first (P45). An overtaken
+  ACTIVE, one from before a reconnection, one for a session ended here,
+  closed by the backend, held by an earlier run or refused by an unverified
+  start grants nothing.
+* **Generations.** A reconnection cancels the scheduled re-read and restarts
+  the backoff (as in P38); the cue survives it, so the read after the
+  reconnection settles it. A reset drops it.
+* **Native gates and capture.** The video gate (P40/P43) opens with a confirmed
+  live session, CONNECTING included, exactly as before; the control gate (P45)
+  only with a confirmed ACTIVE. The capture already running for the session is
+  reused: a failed read never asks for a second consent, and a confirmation
+  after it opens control on the same capture, peer and room (no new join).
+* **Logs.** In debug builds the bloc now logs each read that leaves while a cue
+  is pending (with how many are on the wire), its failure or refusal, the next
+  re-read's delay, the read that settles it, and every change of a live
+  session's status or authority — never a token or a payload.
+
+### Tests (Prompt 47)
+
+```text
+remote_session_activation_recovery_test     47  reproduction (4, failed before),
+                                                backoff, budget, hung read and
+                                                max 3, every answer, refusals vs
+                                                transient (13), FINALIZAR,
+                                                SYSTEM, TTL, reset, dispose,
+                                                duplicates, another session,
+                                                reconnection and old epochs, new
+                                                assistance, held record,
+                                                notResumable, unverified start
+activation_rest_recovery_test (app)          9  every bloc and coordinator:
+                                                control on the same capture,
+                                                peer and room; FINALIZAR, SYSTEM,
+                                                401, Wi-Fi cut (P46), revocation,
+                                                new assistance (2nd consent)
+remote_session_http_contract_test           +5  the status kept in ServerFailure
+```
