@@ -2073,3 +2073,262 @@ captured; the state is covered by the widget test.
   Android 16 only.
 * **A crash during an assistance is no longer resumed** (by design).
 * **A store that loses a write it accepted** cannot be detected locally.
+
+## Fast reconnection after a network cut (Prompt 46)
+
+Two slow paths found by the Prompt 44 audit on the T10A, neither of them a
+security hole, both of them seconds of a suspended assistance with the network
+already back:
+
+```text
+R1  after a Wi-Fi cut the /devices socket sat 9.3 s with the Wi-Fi associated
+    and REST answering before it even tried to reconnect
+R2  a /current read left on the wire by the cut held back every re-read of the
+    suspended session until it answered (up to the HTTP timeouts)
+```
+
+### Layers, kept apart
+
+Nothing below the last line of this table grants anything by being true:
+
+```text
+Wi-Fi associated              Android: `cmd wifi status`, the network callback
+IP connectivity               Android: default network `available`
+Android's own internet check  Android: `NET_CAPABILITY_VALIDATED`
+backend reachable             only an answer from it says so
+socket connected              the namespace accepted the handshake
+socket authorised             the same: the backend derived the identity from
+                              the Device JWT (REALTIME.md)
+authority confirmed           a /current read that left after the socket came
+                              up answers the session held ACTIVE (C2, P41)
+signaling ready               remote-session:join answered joined, only after
+                              the confirmation
+WebRTC recovered              the peer's offer answered, ICE connected
+video / control               native gates opened by the confirmed authority
+                              (P40, P43, P45)
+```
+
+The network layers (first three) only ever start a connection *attempt*.
+
+### R1: cause
+
+socket_io_client 3.1.6 retries a lost transport by itself (manager.dart,
+`reconnect`) with `_Backoff(min: 2000, max: 20000, jitter: 0.5)`: the n-th
+attempt waits `2 s × 2ⁿ ± 50 %`, at most 20 s. While the Wi-Fi is off every
+attempt fails at once (Android destroys the sockets of a lost network; DNS and
+`connect` fail immediately), so a cut of a few seconds already has the Manager
+waiting 4–12 s for its third attempt when the Wi-Fi returns. In the Prompt 44
+run W1 (5 s cut): attempts at +2.1, +7.2 and **+17.5 s**; the Wi-Fi was
+associated at +8.2 s and REST answered at +14.7 s. Nothing in the client looked
+at the network: the 9.3 s were the backoff timer of the third attempt.
+
+### R1: network detection
+
+`NetworkAvailabilityChannel` (Kotlin, an `EventChannel`) registers
+`ConnectivityManager.registerDefaultNetworkCallback` while Dart listens and
+unregisters it when it stops: no polling, no wake-ups of its own. Which
+callbacks become events is `NetworkAvailabilityTracker`'s decision (plain
+Kotlin, JVM tests):
+
+```text
+a default network that was not the current one      available
+the current one becoming validated                   validated   (once per network)
+the current one going, with nothing replacing it      lost
+```
+
+The replay Android makes on registration, the stream of capability updates a
+Wi-Fi sends for its signal strength and callbacks of an ended watch are dropped.
+Below Android 7.0 nothing is sent. In Dart, `NetworkAvailabilityMonitor` is the
+port; the EventChannel implementation is used on Android only, a silent one
+elsewhere.
+
+### R1: reconnection policy (`DeviceRealtimeBloc`)
+
+```text
+network available / validated while...
+  connected                          nothing
+  heartbeat overdue                  a new socket replaces the silent one
+  the transport waiting its backoff  a new socket at once, with the token the
+                                     store holds now
+  an attempt on its way              left alone; if it fails, the next one
+                                     starts at once instead of on the backoff
+  a login in flight                  it opens the next socket
+  the retry of a login that could
+    not reach the backend            the login, at once
+  any other retry of this bloc       untouched (UNAVAILABLE, refusals: the
+                                     backend asked to wait)
+network lost                         nothing (the transport or the watchdog
+                                     says when the socket is gone)
+```
+
+* **One Manager.** `transportPhase` reads the package's own state (`connected`,
+  the Manager's `readyState` `opening`/`open`, else waiting). A "new socket" is
+  `connect(token)`, which releases the old one first: listeners removed, client
+  generation bumped (late callbacks of the old socket are dropped), `dispose`
+  closes its Manager and cancels its reconnection timer. `connect()` is never
+  called again on a Manager that is still valid.
+* **Bounded.** One expedited attempt per network event, two attempts never
+  closer than 1 s (`available` and `validated` arrive about a second apart; the
+  second counts only if the first attempt failed). If the network is back but
+  unusable, that one attempt fails and the new Manager backs off from its
+  first step (1–3 s, 2–6 s, ... 20 s): never a loop.
+* **Nothing is granted.** The state is `Connected` only when the handshake is
+  accepted; the coordinator then announces the channel and the remote session
+  is confirmed only by a REST read made after that (C2). The heartbeat watch
+  starts with the new connection; a `PING` of the replaced socket is never
+  seen.
+
+### R2: cause and policy (`RemoteSessionBloc`)
+
+Before: `_ensureRetry` and `_onAuthorityRetryDue` did nothing while *any*
+`/current` read was in flight. A read that left during the cut (or one lost on
+the way after it) held every re-read back until it answered or timed out
+(10 s connect, 15 s receive). The reconnection's own read was not held back
+(the coordinator's sync is not gated), but if that one failed, nothing retried
+until the hung one ended.
+
+Now every read on the wire remembers the channel epoch it left in:
+
+```text
+holds the re-reads back      a read of the current epoch that left < 4 s ago
+does not                     a read of an earlier epoch (it can never confirm)
+                             a read of the current epoch older than 4 s
+bound                        at most 3 reads on the wire for re-reads; the
+                             reconnection's read is never held back by it
+a re-read held back          made as soon as the read answers or turns 4 s
+```
+
+Nothing is cancelled and no answer is ignored for being late: every answer is
+still weighed by the Prompt 41 rules — an old `ACTIVE` grants nothing (wrong
+epoch, overtaken), an old `CLOSED` or empty answer from a read that left after
+the session was known still withdraws it. Generations and the FINALIZAR /
+`remote-session:closed` / held-record rules are unchanged.
+
+### Video, control, FINALIZAR, SYSTEM
+
+Unchanged by this prompt and re-tested with it: the native video gate and its
+lease (P40, P43) and the native control gate (P45) stay closed for the whole
+suspension and open only with the confirmed authority; MediaProjection is kept
+and reused when it is still running (no new dialog), and a capture that ended
+goes through the normal consent. A session ended here, closed by `SYSTEM` or
+the technician, revoked with the device, or held by an earlier run is never
+brought back by a faster reconnection.
+
+### Tests (Prompt 46)
+
+```text
+NetworkAvailabilityTrackerTest (JVM)           9  which callbacks are news
+device_realtime_network_test                  20  the bloc's policy, fake socket
+remote_session_pending_read_test               8  R2; 4 failed on the old code
+network_fast_reconnect_test (app)             13  every bloc and coordinator:
+                                                  cut, return, join, same
+                                                  capture, two cuts, overdue,
+                                                  R2, FINALIZAR, SYSTEM,
+                                                  revocation, new assistance,
+                                                  restart
+network_restore_reconnect_isolated_test       13  real socket_io_client with the
+  (NETWORK_HARNESS=1)                             production backoff vs a real
+                                                  socket.io 4.8.1 (10/10)
+```
+
+Two older tests encoded the old R2 policy ("no re-read is ever stacked on a
+read in flight") and were updated to the new one: `remote_session_authority_
+recovery_test` 8 and `remote_session_stale_read_test` 21.
+
+Real transport, return → connected, same machine (no tunnel):
+
+```text
+cut    baseline (package backoff)        network event
+5 s    2402 / 3306 / 2833 ms             16 / 12 / 17 ms
+9 s    6602 /  884 / 6320 ms              8 / 15 / 15 ms
+unusable network after the event: 2 connection attempts in 3 s
+```
+
+### Seen on a device (Prompt 46)
+
+T10A (Android 16) through the VS Code dev tunnel, a test copy of the app
+(`…p46test`, uninstalled afterwards) against an isolated backend (`main`
+7eb1c9d, disposable PostgreSQL, `REMOTE_SESSION_DISCONNECT_GRACE_MS=20000`),
+`fault_relay.js` behind the tunnel and the web console (`main` 2ebe4dd) in
+Chrome. Wi-Fi cut with `cmd wifi set-wifi-enabled`; "associated" is the first
+`cmd wifi status` that says connected (polled every 100 ms). Times are from that
+instant.
+
+R1, no session, the same tablet with `main` (22168bd) and with this branch:
+
+```text
+                 next attempt after association     socket connected
+5 s cut  before  +5.76  +4.35  +7.00 s              +12.62  +8.76 +12.19 s
+         after   +0.23  +0.22  +0.13 s              +2.73   +1.54  +2.71 s
+9 s cut  before  +5.88  +6.06 +12.42 s              +14.75  +8.43 +15.96 s
+         after   +0.17  +0.15  +0.16 s              +4.14   +2.68  +6.38 s
+```
+
+The attempt now starts 0.10–0.23 s after association (Android reports
+`available` and, 0.03–0.5 s later, `validated`). What is left between the
+attempt and the connection (1.3–6.8 s) is the path tablet → dev tunnel on a
+network that has just come up (the relay saw the handshake arrive 6.5 s after
+the attempt in B); REST through the tunnel took 0.3–3.7 s per request.
+
+With an assistance (times from association):
+
+```text
+   scenario            attempt socket  REST ok join   offer  ICE    frame  command
+A  normal              video and control, 5/5 commands acked ok
+B  5 s cut             +0.11  +6.89   +8.56  +8.69  +11.29 +11.78 +12.01 +11.97
+C  9 s cut (repeat)    +0.10  +4.06   +6.74  +7.26  +7.69  +9.52  +10.05  (ok)
+F  two 3 s cuts        +0.19  +2.15   +5.84  +7.48  +7.99  +9.13  +9.61  +9.62
+   (second return)
+```
+
+The same capture was reused every time (no dialog), the native video and
+control gates stayed closed for the whole suspension and opened with the
+confirmed authority (grants numbered on).
+
+```text
+C  first 9 s cut  nothing from the tablet reached the relay for 22 s after
+   (became H)     association (an attempt and a REST read hung to their
+                  timeouts); the backend's 20 s grace closed the session
+                  SYSTEM at 15:46:15; the first read through said no session:
+                  withdrawn at once, capture stopped, nothing joined
+D  backend        Wi-Fi back, relay refusing for 35 s: the expedited attempt,
+   unreachable    one deferred one, then only the transport's backoff (+22.7,
+                  +35.0 s); connected 2.5 s after the relay came back. Behind
+                  the tunnel a dead backend does not fail fast: each attempt
+                  runs to its 10 s timeout
+E  REST pending   socket down 3 s (REST up); the re-read #27 held 12 s at the
+                  relay; the reconnection's read answered 503 at +9.36 s and
+                  the next one went out at once: confirmed +11.21 s, joined
+                  +11.32 s; #27 answered ACTIVE at +16.68 s: "overtaken,
+                  nothing changes". Before, nothing could re-read until #27
+                  answered (≥ +18.7 s)
+G  FINALIZAR      pressed at +3.46 s while the first read after the return
+                  was held (ACTIVE): ended at once, capture stopped in 130 ms,
+                  close confirmed (CLOSED / DEVICE); the held ACTIVE arrived at
+                  +15.04 s and reopened nothing
+H  SYSTEM         see C
+I  new assistance after the SYSTEM close: new request, PERMITIR and the
+                  screen dialog by hand; 3/3 commands acked ok
+```
+
+A natural 13.97 s PING gap during the screen dialog of I suspended the session
+and the REST read after the next PING confirmed it again, as in Prompt 42.
+
+### Residual risks (Prompt 46)
+
+* **The path after the attempt is not ours to shorten.** On the T10A the first
+  connection through the dev tunnel after a Wi-Fi return takes 1.3–6.8 s, and
+  once 22 s with nothing reaching the relay. WebRTC end to end (ICE) still
+  takes 9–12 s after association, about what the Prompt 44 audit saw: the
+  socket is no longer the bottleneck, the tunnel's REST latency and the web's
+  re-offer are.
+* **An attempt that hangs is not cut short.** The expedited attempt can start
+  before the network really carries traffic (it starts on `available`); if it
+  hangs, `validated` does not replace it, and it runs to the 10 s connect
+  timeout before the deferred attempt starts.
+* **A failed cue read outside a suspension is not retried** (seen at the start
+  of the first session: the read caused by `remote-session:active` hit a 10 s
+  connect timeout and the tablet stayed CONNECTING until the next cue). It is
+  older than this prompt and fails safe (no control), but it delays control.
+* **Below Android 7.0**, or if the callback cannot be registered, nothing is
+  reported and the transport's backoff stays in charge, as before.

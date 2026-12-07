@@ -80,6 +80,9 @@ class _RemoteControlAppState extends State<RemoteControlApp>
       stableConnectionPeriod:
           dependencies.config.realtimeStableConnectionPeriod,
       heartbeatWatchdog: _heartbeatWatchdog,
+      // Only to start a connection attempt as soon as Android has a network
+      // again; the handshake and the REST read after it still decide.
+      networkMonitor: dependencies.networkMonitor,
     );
     _supportBloc = SupportBloc(
       requestSupport: dependencies.requestSupport,

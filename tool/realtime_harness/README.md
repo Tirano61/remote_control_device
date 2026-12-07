@@ -128,3 +128,22 @@ HEARTBEAT_HARNESS=1 flutter test test/integration/heartbeat_watchdog_isolated_te
 ```
 
 Without `HEARTBEAT_HARNESS=1` the test is skipped.
+
+## Network restore (Prompt 46)
+
+`test/integration/network_restore_reconnect_isolated_test.dart` runs the real
+`SocketIoDeviceRealtimeClient` with the production reconnection settings against
+`heartbeat_server.js` (10 s / 10 s) through a TCP relay inside the test that
+stands for the Wi-Fi: cutting it destroys every connection and refuses new ones
+at once. It prints, per cut, how long the channel took to be connected again
+after the network came back, with and without a network event.
+
+```bash
+HEARTBEAT_PORT=3130 PING_INTERVAL_MS=10000 PING_TIMEOUT_MS=10000 \
+  NODE_PATH=<scratch>/node_modules node tool/realtime_harness/heartbeat_server.js
+NETWORK_HARNESS=1 flutter test test/integration/network_restore_reconnect_isolated_test.dart
+```
+
+`fault_relay.js` gained `failNextCurrent: n`: the next *n* `GET
+/device/remote-sessions/current` are answered 503 whenever they come, so "the
+read the reconnection makes fails" can be armed before the reconnection.

@@ -85,12 +85,17 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     required EndedRemoteSessionStore endedSessionStore,
     Duration authorityGracePeriod = defaultAuthorityGracePeriod,
     List<Duration> authorityRetryBackoff = defaultAuthorityRetryBackoff,
+    Duration authorityReadPatience = defaultAuthorityReadPatience,
+    int maxReadsOnTheWire = defaultMaxReadsOnTheWire,
     TimerFactory timerFactory = systemTimerFactory,
-  }) : _loadCurrentRemoteSession = loadCurrentRemoteSession,
+  }) : assert(maxReadsOnTheWire > 0, 'a read must be allowed'),
+       _loadCurrentRemoteSession = loadCurrentRemoteSession,
        _closeRemoteSession = closeRemoteSession,
        _endedSessionStore = endedSessionStore,
        _authorityGracePeriod = authorityGracePeriod,
        _authorityRetryBackoff = List.unmodifiable(authorityRetryBackoff),
+       _authorityReadPatience = authorityReadPatience,
+       _maxReadsOnTheWire = maxReadsOnTheWire,
        _timerFactory = timerFactory,
        super(const RemoteSessionInitial()) {
     on<RemoteSessionSyncRequested>(_onSyncRequested);
@@ -152,6 +157,25 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     Duration(seconds: 8),
   ];
 
+  /// How long a `/current` read of the current channel epoch holds back the
+  /// re-reads of a suspended session while it waits for its answer.
+  ///
+  /// The backend answers this read in tens of milliseconds, through the dev
+  /// tunnel in a few hundred. One still unanswered after 4 s is lost on the
+  /// way — a connection reused across a network change, a SYN into a
+  /// half-configured Wi-Fi — and would otherwise hold the session suspended
+  /// until the HTTP timeouts end it (10 s to connect, 15 s to receive). It is
+  /// not abandoned: its answer is still weighed when it comes, under the same
+  /// rules as any other. It only stops being a reason not to ask again (R2 of
+  /// the Prompt 44 audit, Prompt 46).
+  static const Duration defaultAuthorityReadPatience = Duration(seconds: 4);
+
+  /// At most this many `/current` reads on the wire at once for re-reads of a
+  /// suspended session. Hung reads end by the HTTP timeouts, so this bounds
+  /// how many a network that swallows every request can pile up. The read a
+  /// reconnection makes is never held back by it.
+  static const int defaultMaxReadsOnTheWire = 3;
+
   static const String _loggerName = 'remote-session';
 
   final LoadCurrentRemoteSession _loadCurrentRemoteSession;
@@ -159,6 +183,8 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   final EndedRemoteSessionStore _endedSessionStore;
   final Duration _authorityGracePeriod;
   final List<Duration> _authorityRetryBackoff;
+  final Duration _authorityReadPatience;
+  final int _maxReadsOnTheWire;
   final TimerFactory _timerFactory;
 
   /// Bumped when the device identity is dropped. An answer that arrives after
@@ -242,9 +268,23 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   Timer? _retryTimer;
   int _retryAttempt = 0;
 
-  /// `/current` reads on the wire. A retry is never stacked on one: the read
-  /// in flight schedules the next retry when it answers.
-  int _readsInFlight = 0;
+  /// `/current` reads on the wire, by the number they left with.
+  ///
+  /// Only a *young* read of the *current* channel epoch holds back the
+  /// re-reads of a suspended session ([_retryHeldBack]): it can still confirm
+  /// the session, and stacking another one on it would only repeat it. A read
+  /// that left in an earlier epoch can never confirm anything ([_authorityFor])
+  /// and holds back nothing; neither does one that has waited longer than
+  /// [_authorityReadPatience]. Before Prompt 46 any read in flight held them
+  /// back until it answered, so one lost on the way during a network cut kept
+  /// a session suspended for up to the HTTP timeouts after the socket was back
+  /// (R2 of the Prompt 44 audit). Nothing is cancelled: every answer is still
+  /// weighed when it arrives, and a late one may still prove a session over.
+  final Map<int, _ReadOnTheWire> _readsOnTheWire = {};
+
+  /// A re-read came due while held back by a young read; it is made as soon
+  /// as that read answers or stops being young.
+  bool _rereadDeferred = false;
 
   /// The number of the last `/current` read started. Every read takes the
   /// next one just before it goes on the wire, so the numbers are the order in
@@ -321,9 +361,14 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   ) async {
     final current = state;
     if (current is! RemoteSessionLive || !current.isSuspended) return;
-    // A read already on the wire answers the same question, and schedules
-    // the next retry itself when it does.
-    if (_readsInFlight > 0 || _confirmInFlight) return;
+    if (_confirmInFlight) return;
+    // A young read of this epoch is already asking the same question; the
+    // re-read waits for it to answer or to stop being young.
+    if (_retryHeldBack) {
+      _rereadDeferred = true;
+      return;
+    }
+    _rereadDeferred = false;
     _retryAttempt++;
     _log(
       'authority over ${current.session.id} still suspended: re-reading '
@@ -411,7 +456,7 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
       _cancelRetry();
       return;
     }
-    if (_retryTimer != null || _readsInFlight > 0) return;
+    if (_retryTimer != null || _retryHeldBack) return;
     if (_authorityRetryBackoff.isEmpty) return;
     final step = _retryAttempt < _authorityRetryBackoff.length
         ? _retryAttempt
@@ -425,6 +470,31 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   void _cancelRetry() {
     _retryTimer?.cancel();
     _retryTimer = null;
+    _rereadDeferred = false;
+  }
+
+  /// Whether a read on the wire makes a re-read pointless right now: one that
+  /// left in the current channel epoch and is still young — or so many reads
+  /// on the wire that another one would only pile up behind them.
+  bool get _retryHeldBack =>
+      _readsOnTheWire.length >= _maxReadsOnTheWire ||
+      _readsOnTheWire.values.any(
+        (read) => read.young && read.epoch == _authorityEpoch,
+      );
+
+  /// A read stopped holding back the re-reads — it answered, or waited past
+  /// [_authorityReadPatience]. A re-read it held back is made now; otherwise
+  /// the next one is scheduled as usual.
+  void _onReadReleased() {
+    if (isClosed) return;
+    final current = state;
+    if (current is! RemoteSessionLive || !current.isSuspended) return;
+    if (_rereadDeferred && !_retryHeldBack) {
+      _rereadDeferred = false;
+      add(const _RemoteSessionAuthorityRetryDue());
+      return;
+    }
+    _ensureRetry(current);
   }
 
   /// What a read that started at [epoch] may say about the authority over
@@ -621,18 +691,32 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     final epoch = _authorityEpoch;
     final sequence = ++_readSequence;
     final Result<RemoteSession?> result;
-    _readsInFlight++;
+    final read = _ReadOnTheWire(epoch);
+    _readsOnTheWire[sequence] = read;
+    read.patience = _timerFactory(_authorityReadPatience, () {
+      read.young = false;
+      if (_readsOnTheWire.containsKey(sequence)) {
+        _log(
+          'read #$sequence unanswered after '
+          '${_authorityReadPatience.inSeconds} s: it no longer holds back the '
+          're-reads (its answer still counts when it comes)',
+        );
+        _onReadReleased();
+      }
+    });
     try {
       result = await _loadCurrentRemoteSession();
     } finally {
-      _readsInFlight--;
+      _readsOnTheWire.remove(sequence);
+      read.patience?.cancel();
     }
     if (generation != _generation) return false;
     try {
       return await _adopt(emit, result, epoch, sequence, generation, reason);
     } finally {
-      // Whatever the answer, a session still suspended gets its next re-read.
-      _ensureRetry(state);
+      // Whatever the answer, a session still suspended gets its next re-read:
+      // at once if one came due while this read held it back.
+      _onReadReleased();
     }
   }
 
@@ -1406,4 +1490,15 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   void _log(String message) {
     if (kDebugMode) developer.log(message, name: _loggerName);
   }
+}
+
+/// A `/current` read on the wire: the channel epoch it left in, and whether it
+/// is still young enough to hold back the re-reads (see
+/// [RemoteSessionBloc.defaultAuthorityReadPatience]).
+final class _ReadOnTheWire {
+  _ReadOnTheWire(this.epoch);
+
+  final int epoch;
+  bool young = true;
+  Timer? patience;
 }

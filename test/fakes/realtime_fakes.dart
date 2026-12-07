@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:remote_control_device/features/device/domain/realtime/device_realtime_channel.dart';
+import 'package:remote_control_device/features/device/domain/realtime/device_realtime_client.dart';
+import 'package:remote_control_device/features/device/domain/realtime/network_availability.dart';
 import 'package:remote_control_device/features/device/domain/realtime/device_realtime_signal.dart';
 import 'package:remote_control_device/features/signaling/domain/entities/join_remote_session_result.dart';
 import 'package:remote_control_device/features/signaling/domain/entities/remote_session_peer_readiness.dart';
@@ -35,6 +37,14 @@ class FakeDeviceRealtimeClient implements DeviceRealtimeChannel {
 
   int disconnectCount = 0;
   int disposeCount = 0;
+
+  /// What [transportPhase] answers. Set by the test to stand for the
+  /// package's Manager: waiting on its backoff, or in the middle of an
+  /// attempt.
+  RealtimeTransportPhase phase = RealtimeTransportPhase.waiting;
+
+  @override
+  RealtimeTransportPhase get transportPhase => phase;
 
   // ------------------------------------------------------------- signaling
 
@@ -177,4 +187,24 @@ class FakeDeviceRealtimeClient implements DeviceRealtimeChannel {
     await Future<void>.delayed(Duration.zero);
     await Future<void>.delayed(Duration.zero);
   }
+}
+
+/// Stand-in for Android's default-network callback: the test says when the
+/// network comes and goes.
+class FakeNetworkAvailabilityMonitor implements NetworkAvailabilityMonitor {
+  final StreamController<NetworkAvailabilityChange> _changes =
+      StreamController<NetworkAvailabilityChange>.broadcast();
+
+  @override
+  Stream<NetworkAvailabilityChange> get changes => _changes.stream;
+
+  bool get hasListener => _changes.hasListener;
+
+  /// Reports [change] and lets the listening bloc process it.
+  Future<void> report(NetworkAvailabilityChange change) async {
+    _changes.add(change);
+    await FakeDeviceRealtimeClient.pump();
+  }
+
+  Future<void> close() => _changes.close();
 }

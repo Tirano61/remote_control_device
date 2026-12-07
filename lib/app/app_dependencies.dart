@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:remote_control_device/core/config/app_config.dart';
 import 'package:remote_control_device/core/network/api_client.dart';
 import 'package:remote_control_device/core/session/device_credential_revocation.dart';
@@ -7,11 +9,13 @@ import 'package:remote_control_device/features/device/data/datasources/device_en
 import 'package:remote_control_device/features/device/data/datasources/platform_device_info_provider.dart';
 import 'package:remote_control_device/features/device/data/network/authenticated_device_request.dart';
 import 'package:remote_control_device/features/device/data/repositories/device_auth_repository_impl.dart';
+import 'package:remote_control_device/features/device/data/realtime/event_channel_network_availability_monitor.dart';
 import 'package:remote_control_device/features/device/data/realtime/socket_io_device_realtime_client.dart';
 import 'package:remote_control_device/features/device/data/repositories/device_enrollment_repository_impl.dart';
 import 'package:remote_control_device/features/device/data/storage/secure_device_credentials_storage.dart';
 import 'package:remote_control_device/features/device/domain/realtime/device_realtime_channel.dart';
 import 'package:remote_control_device/features/device/domain/realtime/device_realtime_client.dart';
+import 'package:remote_control_device/features/device/domain/realtime/network_availability.dart';
 import 'package:remote_control_device/features/device/domain/repositories/device_auth_repository.dart';
 import 'package:remote_control_device/features/device/domain/repositories/device_enrollment_repository.dart';
 import 'package:remote_control_device/features/device/domain/services/device_info_provider.dart';
@@ -75,6 +79,7 @@ class AppDependencies {
     required this.iceConfiguration,
     required this.screenCaptureClient,
     required this.remoteControlAccessibility,
+    required this.networkMonitor,
   });
 
   factory AppDependencies.bootstrap({
@@ -86,6 +91,7 @@ class AppDependencies {
     WebRtcPeerConnectionFactory? peerConnectionFactory,
     ScreenCaptureClient? screenCaptureClient,
     RemoteControlAccessibilityClient? remoteControlAccessibility,
+    NetworkAvailabilityMonitor? networkMonitor,
   }) {
     final resolvedConfig = config ?? AppConfig.fromEnvironment();
     final tokenStore = InMemoryDeviceTokenStore();
@@ -183,6 +189,15 @@ class AppDependencies {
       remoteControlAccessibility:
           remoteControlAccessibility ??
           MethodChannelRemoteControlAccessibilityClient(),
+      // Android's default-network callback, registered only while the
+      // realtime bloc listens. Anywhere else (a unit test on the host) there
+      // is nothing to observe, and the transport's own backoff stays in
+      // charge.
+      networkMonitor:
+          networkMonitor ??
+          (Platform.isAndroid
+              ? EventChannelNetworkAvailabilityMonitor()
+              : const SilentNetworkAvailabilityMonitor()),
     );
   }
 
@@ -255,4 +270,9 @@ class AppDependencies {
   /// bloc, which runs commands through it, and by the status line that tells
   /// the user whether it is enabled.
   final RemoteControlAccessibilityClient remoteControlAccessibility;
+
+  /// Android's view of the default network: a hint for the realtime channel
+  /// to try again as soon as a network is back, and nothing more. See
+  /// `DeviceRealtimeBloc`, "The network coming back".
+  final NetworkAvailabilityMonitor networkMonitor;
 }
