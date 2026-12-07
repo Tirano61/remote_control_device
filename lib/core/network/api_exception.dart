@@ -74,7 +74,12 @@ final class ConflictApiException extends ApiException {
 
 /// Any other unexpected status, or a response body that could not be parsed.
 final class ServerApiException extends ApiException {
-  const ServerApiException({super.debugDetail});
+  const ServerApiException({super.debugDetail, this.statusCode});
+
+  /// The HTTP status the backend (or something in front of it) answered, when
+  /// there was one: `null` for a body that could not be parsed. Carried so a
+  /// caller can tell a `403` from a `503` by the status, never by a message.
+  final int? statusCode;
 }
 
 /// A device-authenticated call answered `401` and the Device JWT could not be

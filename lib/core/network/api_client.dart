@@ -78,6 +78,9 @@ class ApiClient {
     401 => const UnauthorizedApiException(debugDetail: '401'),
     404 => const NotFoundApiException(debugDetail: '404'),
     409 => const ConflictApiException(debugDetail: '409'),
-    _ => ServerApiException(debugDetail: '${statusCode ?? 'no status'}'),
+    _ => ServerApiException(
+      debugDetail: '${statusCode ?? 'no status'}',
+      statusCode: statusCode,
+    ),
   };
 }
