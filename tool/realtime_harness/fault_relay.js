@@ -35,6 +35,11 @@
  *   failCurrentMs ms     GET /device/remote-sessions/current is answered 503
  *                        for ms without reaching the backend; everything else
  *                        passes (Prompt 38)
+ *   failNextCurrent n    the next n GET /device/remote-sessions/current are
+ *                        answered 503 without reaching the backend, whenever
+ *                        they come: "the read the reconnection makes fails"
+ *                        without having to guess when it will be made
+ *                        (Prompt 46)
  *   loseCloseResponses n the next n POST /device/remote-sessions/:id/close are
  *                        forwarded to the backend, which closes the session,
  *                        and the answer is read here and then dropped: the
@@ -111,6 +116,7 @@ const faults = {
   cutUntil: 0,
   blockDevicesUntil: 0,
   failCurrentUntil: 0,
+  failNextCurrent: 0,
   loseCloseResponses: 0,
   holdCloseMs: 0,
   holdCurrentMs: 0,
@@ -193,12 +199,16 @@ const server = http.createServer((req, res) => {
   const isCurrentSession =
     req.method === 'GET' && req.url.split('?')[0] === '/device/remote-sessions/current';
 
-  if (isCurrentSession && Date.now() < faults.failCurrentUntil) {
+  const failThisCurrent =
+    isCurrentSession && (Date.now() < faults.failCurrentUntil || faults.failNextCurrent > 0);
+  if (failThisCurrent) {
+    const counted = Date.now() >= faults.failCurrentUntil;
+    if (counted) faults.failNextCurrent--;
     req.resume();
     req.on('end', () => {
       res.writeHead(503, { 'content-type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ statusCode: 503, message: 'Service Unavailable' }));
-      log({ ev: 'http', method: req.method, path: req.url, status: 503, note: 'synthesised by relay (failCurrentMs)' });
+      log({ ev: 'http', method: req.method, path: req.url, status: 503, note: `synthesised by relay (${counted ? 'failNextCurrent' : 'failCurrentMs'})` });
     });
     return;
   }
@@ -450,6 +460,7 @@ http
         if (typeof cmd.loseCloseResponses === 'number') faults.loseCloseResponses = cmd.loseCloseResponses;
         if (typeof cmd.holdCloseMs === 'number') faults.holdCloseMs = cmd.holdCloseMs;
         if (typeof cmd.holdCurrentMs === 'number') faults.holdCurrentMs = cmd.holdCurrentMs;
+        if (typeof cmd.failNextCurrent === 'number') faults.failNextCurrent = cmd.failNextCurrent;
         if (typeof cmd.deviceClose === 'string' || cmd.deviceCurrent === true) {
           const isClose = typeof cmd.deviceClose === 'string';
           if (isClose && !/^[0-9a-f-]{36}$/i.test(cmd.deviceClose)) return reply(400, { error: 'not a UUID' });
