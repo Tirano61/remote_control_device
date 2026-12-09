@@ -15,7 +15,10 @@ Failure mapApiException(ApiException exception) => switch (exception) {
   BadRequestApiException() => ValidationFailure(debugDetail: exception.debugDetail),
   NotFoundApiException() => NotFoundFailure(debugDetail: exception.debugDetail),
   ConflictApiException() => ConflictFailure(debugDetail: exception.debugDetail),
-  ServerApiException() => ServerFailure(debugDetail: exception.debugDetail),
+  ServerApiException(:final statusCode) => ServerFailure(
+    debugDetail: exception.debugDetail,
+    statusCode: statusCode,
+  ),
   // A failed renewal already carries the reason the backend could not be
   // asked; re-deriving it from a status code would only lose detail.
   TokenRenewalApiException(:final failure) => failure,
