@@ -66,7 +66,14 @@ final class ConflictFailure extends Failure {
 
 /// HTTP 5xx, or any response the client could not interpret.
 final class ServerFailure extends Failure {
-  const ServerFailure({super.debugDetail});
+  const ServerFailure({super.debugDetail, this.statusCode});
+
+  /// The HTTP status behind it, when there was one (`500`, `503`, but also a
+  /// `403` or any other status the contract does not name). `null` for a body
+  /// that could not be interpreted. Not part of equality: two server failures
+  /// are the same category, which is all the UI may branch on; only a caller
+  /// that must tell a transient answer from a refusal reads it.
+  final int? statusCode;
 }
 
 /// Secure storage could not be read or written.

@@ -8,6 +8,7 @@ import 'package:remote_control_device/features/device/data/realtime/device_realt
 import 'package:remote_control_device/features/device/data/realtime/device_socket_options.dart';
 import 'package:remote_control_device/features/device/data/realtime/socket_zone.dart';
 import 'package:remote_control_device/features/device/domain/realtime/device_realtime_channel.dart';
+import 'package:remote_control_device/features/device/domain/realtime/device_realtime_client.dart';
 import 'package:remote_control_device/features/device/domain/realtime/device_realtime_signal.dart';
 import 'package:remote_control_device/features/device/domain/realtime/realtime_heartbeat_policy.dart';
 import 'package:remote_control_device/features/signaling/data/signaling_events.dart';
@@ -103,6 +104,24 @@ class SocketIoDeviceRealtimeClient implements DeviceRealtimeChannel {
       _socket = socket;
       socket.connect();
     });
+  }
+
+  /// Read off the package's own state: the socket's `connected`, and the
+  /// Manager's `readyState`, which is `opening` while its engine connects and
+  /// `open` once it has (the namespace handshake then rides on it). Anything
+  /// else is a Manager waiting on its reconnection timer — the backoff that
+  /// left the tablet idle for 9.3 s with the Wi-Fi already back (R1 of the
+  /// Prompt 44 audit) — or one that will never retry.
+  @override
+  RealtimeTransportPhase get transportPhase {
+    final socket = _socket;
+    if (socket == null) return RealtimeTransportPhase.none;
+    if (socket.connected) return RealtimeTransportPhase.connected;
+    final readyState = socket.io.readyState;
+    if (readyState == 'opening' || readyState == 'open') {
+      return RealtimeTransportPhase.attempting;
+    }
+    return RealtimeTransportPhase.waiting;
   }
 
   @override

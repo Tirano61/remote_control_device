@@ -281,10 +281,12 @@ void main() {
         await channel(up: true);
         await sync(); // the reconnection's read leaves
       }
-      // The first suspension's re-read and one read per socket. No re-read is
-      // stacked on a read already on the wire, so the later cuts add none.
+      // One read per socket, plus a re-read per suspension while fewer than
+      // three reads are on the wire (Prompt 46: a read of an earlier socket no
+      // longer holds the re-reads back, so the second cut adds one; by the
+      // third the wire is full).
       final reads = repository.heldReads.length;
-      expect(reads, 4);
+      expect(reads, 5);
       seen.clear();
 
       // Everything but the last one answers, newest first.

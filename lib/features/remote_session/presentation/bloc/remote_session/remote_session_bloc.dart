@@ -85,12 +85,19 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     required EndedRemoteSessionStore endedSessionStore,
     Duration authorityGracePeriod = defaultAuthorityGracePeriod,
     List<Duration> authorityRetryBackoff = defaultAuthorityRetryBackoff,
+    Duration authorityReadPatience = defaultAuthorityReadPatience,
+    int maxReadsOnTheWire = defaultMaxReadsOnTheWire,
+    Duration cueRetryBudget = defaultCueRetryBudget,
     TimerFactory timerFactory = systemTimerFactory,
-  }) : _loadCurrentRemoteSession = loadCurrentRemoteSession,
+  }) : assert(maxReadsOnTheWire > 0, 'a read must be allowed'),
+       _loadCurrentRemoteSession = loadCurrentRemoteSession,
        _closeRemoteSession = closeRemoteSession,
        _endedSessionStore = endedSessionStore,
        _authorityGracePeriod = authorityGracePeriod,
        _authorityRetryBackoff = List.unmodifiable(authorityRetryBackoff),
+       _authorityReadPatience = authorityReadPatience,
+       _maxReadsOnTheWire = maxReadsOnTheWire,
+       _cueRetryBudget = cueRetryBudget,
        _timerFactory = timerFactory,
        super(const RemoteSessionInitial()) {
     on<RemoteSessionSyncRequested>(_onSyncRequested);
@@ -152,6 +159,49 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     Duration(seconds: 8),
   ];
 
+  /// How long a `/current` read of the current channel epoch holds back the
+  /// re-reads of a suspended session while it waits for its answer.
+  ///
+  /// The backend answers this read in tens of milliseconds, through the dev
+  /// tunnel in a few hundred. One still unanswered after 4 s is lost on the
+  /// way — a connection reused across a network change, a SYN into a
+  /// half-configured Wi-Fi — and would otherwise hold the session suspended
+  /// until the HTTP timeouts end it (10 s to connect, 15 s to receive). It is
+  /// not abandoned: its answer is still weighed when it comes, under the same
+  /// rules as any other. It only stops being a reason not to ask again (R2 of
+  /// the Prompt 44 audit, Prompt 46).
+  static const Duration defaultAuthorityReadPatience = Duration(seconds: 4);
+
+  /// At most this many `/current` reads on the wire at once for re-reads of a
+  /// suspended session. Hung reads end by the HTTP timeouts, so this bounds
+  /// how many a network that swallows every request can pile up. The read a
+  /// reconnection makes is never held back by it.
+  static const int defaultMaxReadsOnTheWire = 3;
+
+  /// The backend closes a session that is still `CONNECTING` this long after
+  /// it was created (`endedBy: SYSTEM`, REALTIME.md).
+  static const Duration backendConnectingTtl = Duration(seconds: 120);
+
+  /// How long a session named by a realtime cue is re-read, when the read the
+  /// cue caused did not reach the backend: [backendConnectingTtl] + 15 s,
+  /// counted from the cue.
+  ///
+  /// A cue (`remote-session:created`, `remote-session:active`) is news about
+  /// one session that only a read can establish. Before Prompt 47 a cue whose
+  /// read failed — a 503, a 10 s connect timeout — was simply lost while the
+  /// session was not suspended: the tablet stayed CONNECTING, with no control,
+  /// until some other cue happened to read again. Now that read is repeated
+  /// on the suspension's own backoff ([defaultAuthorityRetryBackoff]) until a
+  /// read that left after the cue reaches the backend.
+  ///
+  /// Not forever: a session announced by a creation is closed by the backend
+  /// within [backendConnectingTtl], and the 15 s over it cover one backoff
+  /// step and the read that would see that close. Past it the re-reads stop
+  /// and the state stays what it was — no control is granted by giving up —
+  /// until the next cue reads again. A closure meanwhile still arrives over the
+  /// socket, which is up: this only happens with the socket up and REST down.
+  static const Duration defaultCueRetryBudget = Duration(seconds: 135);
+
   static const String _loggerName = 'remote-session';
 
   final LoadCurrentRemoteSession _loadCurrentRemoteSession;
@@ -159,6 +209,9 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   final EndedRemoteSessionStore _endedSessionStore;
   final Duration _authorityGracePeriod;
   final List<Duration> _authorityRetryBackoff;
+  final Duration _authorityReadPatience;
+  final int _maxReadsOnTheWire;
+  final Duration _cueRetryBudget;
   final TimerFactory _timerFactory;
 
   /// Bumped when the device identity is dropped. An answer that arrives after
@@ -242,9 +295,23 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   Timer? _retryTimer;
   int _retryAttempt = 0;
 
-  /// `/current` reads on the wire. A retry is never stacked on one: the read
-  /// in flight schedules the next retry when it answers.
-  int _readsInFlight = 0;
+  /// `/current` reads on the wire, by the number they left with.
+  ///
+  /// Only a *young* read of the *current* channel epoch holds back the
+  /// re-reads of a suspended session ([_retryHeldBack]): it can still confirm
+  /// the session, and stacking another one on it would only repeat it. A read
+  /// that left in an earlier epoch can never confirm anything ([_authorityFor])
+  /// and holds back nothing; neither does one that has waited longer than
+  /// [_authorityReadPatience]. Before Prompt 46 any read in flight held them
+  /// back until it answered, so one lost on the way during a network cut kept
+  /// a session suspended for up to the HTTP timeouts after the socket was back
+  /// (R2 of the Prompt 44 audit). Nothing is cancelled: every answer is still
+  /// weighed when it arrives, and a late one may still prove a session over.
+  final Map<int, _ReadOnTheWire> _readsOnTheWire = {};
+
+  /// A re-read came due while held back by a young read; it is made as soon
+  /// as that read answers or stops being young.
+  bool _rereadDeferred = false;
 
   /// The number of the last `/current` read started. Every read takes the
   /// next one just before it goes on the wire, so the numbers are the order in
@@ -271,6 +338,25 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   /// device's close was confirmed. Like [_closedRemotely], only ever added to:
   /// no later answer — however it was ordered — makes one of them live again.
   final Set<String> _goneAtBackend = {};
+
+  /// The session a realtime cue named whose news no read has established yet
+  /// (Prompt 47), if any.
+  ///
+  /// It is the second reason, besides a suspended session, for the re-reads
+  /// below — the same timer, backoff, patience and bound on reads on the wire,
+  /// not a second scheduler. It grants nothing: the reads it causes are
+  /// weighed like any other, and only they can confirm a session.
+  ///
+  /// ```text
+  /// settled   a read that left after the cue reaches the backend, whatever
+  ///           it answers (ACTIVE, CONNECTING, another session, none)
+  /// dropped   the read is refused rather than failed (401, rejected
+  ///           credential, 403, 400, 404, 409): repeating it changes nothing
+  ///           FINALIZAR, a closure of that session, the session over for
+  ///           any other reason, the identity reset, the bloc closed
+  ///           [defaultCueRetryBudget] after the cue
+  /// ```
+  _PendingCue? _cue;
 
   // ------------------------------------------------------------- authority
 
@@ -307,7 +393,8 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     _ensureRetry(state);
   }
 
-  /// A scheduled re-read of a suspended session.
+  /// A scheduled re-read of a suspended session, or of a session a cue named
+  /// whose read failed ([_cue]).
   ///
   /// It confirms under the same rule as any other read — the channel up and
   /// the read started after it came up — and ends the session the way any
@@ -320,14 +407,23 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     Emitter<RemoteSessionState> emit,
   ) async {
     final current = state;
-    if (current is! RemoteSessionLive || !current.isSuspended) return;
-    // A read already on the wire answers the same question, and schedules
-    // the next retry itself when it does.
-    if (_readsInFlight > 0 || _confirmInFlight) return;
+    if (!_needsReread(current)) return;
+    if (_confirmInFlight) return;
+    // A young read of this epoch is already asking the same question; the
+    // re-read waits for it to answer or to stop being young.
+    if (_retryHeldBack) {
+      _rereadDeferred = true;
+      return;
+    }
+    _rereadDeferred = false;
     _retryAttempt++;
+    final cue = _cue;
     _log(
-      'authority over ${current.session.id} still suspended: re-reading '
-      '(attempt $_retryAttempt)',
+      current is RemoteSessionLive && current.isSuspended
+          ? 'authority over ${current.session.id} still suspended: re-reading '
+                '(attempt $_retryAttempt)'
+          : 'the ${cue?.kind} of ${cue?.remoteSessionId} is not read yet: '
+                're-reading (attempt $_retryAttempt)',
     );
     await _syncAndReconcile(emit);
   }
@@ -374,10 +470,15 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   /// and is *not* restarted by later suspended states of the same session — a
   /// reconnection whose read fails, a socket that flaps, or a read answering
   /// `ACTIVE` while the channel is down does not buy more time.
+  ///
+  /// A session only waiting for the read of a cue ([_cue]) has no grace
+  /// period: it is not suspended, nothing it was granted is in doubt, and
+  /// giving up on it ends nothing (see [defaultCueRetryBudget]).
   @override
   void onChange(Change<RemoteSessionState> change) {
     super.onChange(change);
     final next = change.nextState;
+    _logAuthorityChange(change.currentState, next);
     if (next is RemoteSessionLive && next.isSuspended) {
       final id = next.session.id;
       if (_graceTimer == null || _graceSessionId != id) {
@@ -392,8 +493,31 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
       _ensureRetry(next);
     } else {
       _cancelGrace();
-      _cancelRetry();
-      _retryAttempt = 0;
+      if (_needsReread(next)) {
+        _ensureRetry(next);
+      } else {
+        _cancelRetry();
+        _retryAttempt = 0;
+      }
+    }
+  }
+
+  /// One line per change of what the technician may do, for the timelines of
+  /// a physical run: a live session's status or authority, or leaving it.
+  void _logAuthorityChange(RemoteSessionState from, RemoteSessionState to) {
+    if (to is RemoteSessionLive) {
+      if (from is RemoteSessionLive &&
+          from.session.id == to.session.id &&
+          from.session.status == to.session.status &&
+          from.authority == to.authority) {
+        return;
+      }
+      _log(
+        'session ${to.session.id} ${to.session.status.name}, authority '
+        '${to.authority.name}',
+      );
+    } else if (from is RemoteSessionLive) {
+      _log('session ${from.session.id} no longer live: ${to.runtimeType}');
     }
   }
 
@@ -403,28 +527,74 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     _graceSessionId = null;
   }
 
-  /// Schedules the next re-read if [current] is a suspended live session and
+  /// Schedules the next re-read if [current] needs one ([_needsReread]) and
   /// neither a re-read nor a read is already pending.
   void _ensureRetry(RemoteSessionState current) {
     if (isClosed) return;
-    if (current is! RemoteSessionLive || !current.isSuspended) {
+    if (!_needsReread(current)) {
       _cancelRetry();
       return;
     }
-    if (_retryTimer != null || _readsInFlight > 0) return;
+    if (_retryTimer != null || _retryHeldBack) return;
     if (_authorityRetryBackoff.isEmpty) return;
     final step = _retryAttempt < _authorityRetryBackoff.length
         ? _retryAttempt
         : _authorityRetryBackoff.length - 1;
-    _retryTimer = _timerFactory(_authorityRetryBackoff[step], () {
+    final delay = _authorityRetryBackoff[step];
+    final cue = _cue;
+    if (cue != null && !(current is RemoteSessionLive && current.isSuspended)) {
+      _log(
+        'the ${cue.kind} of ${cue.remoteSessionId} is re-read in '
+        '${delay.inMilliseconds} ms',
+      );
+    }
+    _retryTimer = _timerFactory(delay, () {
       _retryTimer = null;
       if (!isClosed) add(const _RemoteSessionAuthorityRetryDue());
     });
   }
 
+  /// Whether [current] calls for re-reads of `/current`: a live session that
+  /// is suspended, or a cue whose read has not reached the backend yet.
+  bool _needsReread(RemoteSessionState current) =>
+      (current is RemoteSessionLive && current.isSuspended) || _cueOutstanding;
+
+  /// Whether [_cue] still calls for a read: it names a session that is not
+  /// over, and no close of this device is on its way (that close settles the
+  /// state with its own answer).
+  bool get _cueOutstanding {
+    final cue = _cue;
+    return cue != null && !_isOver(cue.remoteSessionId) && !_confirmInFlight;
+  }
+
   void _cancelRetry() {
     _retryTimer?.cancel();
     _retryTimer = null;
+    _rereadDeferred = false;
+  }
+
+  /// Whether a read on the wire makes a re-read pointless right now: one that
+  /// left in the current channel epoch and is still young — or so many reads
+  /// on the wire that another one would only pile up behind them.
+  bool get _retryHeldBack =>
+      _readsOnTheWire.length >= _maxReadsOnTheWire ||
+      _readsOnTheWire.values.any(
+        (read) => read.young && read.epoch == _authorityEpoch,
+      );
+
+  /// A read stopped holding back the re-reads — it answered, or waited past
+  /// [_authorityReadPatience]. A re-read it held back is made now; otherwise
+  /// the next one is scheduled as usual.
+  void _onReadReleased() {
+    if (isClosed) return;
+    final current = state;
+    if (!_needsReread(current)) return;
+    if (_rereadDeferred && !_retryHeldBack) {
+      _rereadDeferred = false;
+      add(const _RemoteSessionAuthorityRetryDue());
+      return;
+    }
+    _ensureRetry(current);
   }
 
   /// What a read that started at [epoch] may say about the authority over
@@ -464,6 +634,8 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
       // either way — but worth knowing: the local copy was already stale.
       _log('a session was announced other than the one held');
     }
+    if (_cueAlreadyAsked(event.remoteSessionId)) return;
+    _noteCue(event.remoteSessionId, 'creation');
     await _syncAndReconcile(emit);
   }
 
@@ -489,6 +661,11 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   /// The second line is what keeps this from looping. The read this event
   /// triggers ends in `ACTIVE`, and a confirmed `ACTIVE` triggers no further
   /// read, so the chain is at most one call long.
+  ///
+  /// A read that fails does not lose the cue (Prompt 47): the session is
+  /// re-read on the backoff until a read reaches the backend ([_cue]). Until
+  /// then nothing changes — a confirmed CONNECTING stays CONNECTING, so no
+  /// command runs — and the event itself never grants anything.
   Future<void> _onActivationAnnounced(
     RemoteSessionActivationAnnounced event,
     Emitter<RemoteSessionState> emit,
@@ -514,8 +691,70 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
       _log('an activation was announced for a session that is over: ignored');
       return;
     }
+    if (_cueAlreadyAsked(event.remoteSessionId)) return;
 
+    _log('activation of ${event.remoteSessionId} announced: reading /current');
+    _noteCue(event.remoteSessionId, 'activation');
     await _syncAndReconcile(emit);
+  }
+
+  /// Records that a cue named [remoteSessionId] and must be followed by a read
+  /// that reaches the backend. A repeat for the same session while it is still
+  /// pending keeps the first one: its reads already count, and its budget is
+  /// not extended.
+  void _noteCue(String remoteSessionId, String kind) {
+    final pending = _cue;
+    if (pending != null && pending.remoteSessionId == remoteSessionId) return;
+    _dropCue();
+    // A cue with no re-read running starts the backoff from its first step.
+    if (!_needsReread(state)) _retryAttempt = 0;
+    final cue = _PendingCue(remoteSessionId, kind, afterRead: _readSequence);
+    cue.budget = _timerFactory(_cueRetryBudget, () {
+      if (!identical(_cue, cue)) return;
+      _log(
+        'the $kind of $remoteSessionId was not read within '
+        '${_cueRetryBudget.inSeconds} s: no more re-reads for it (nothing '
+        'granted; the next cue reads again)',
+      );
+      _dropCue();
+      _onRereadReasonGone();
+    });
+    _cue = cue;
+  }
+
+  /// A repeat of the cue pending for [remoteSessionId] while a young read that
+  /// left after it is on the wire: that read answers it, and the re-reads
+  /// cover its failure. Nothing more is sent — duplicate events do not add
+  /// reads.
+  bool _cueAlreadyAsked(String remoteSessionId) {
+    final cue = _cue;
+    if (cue == null || cue.remoteSessionId != remoteSessionId) return false;
+    final asked = _readsOnTheWire.entries.any(
+      (read) =>
+          read.key > cue.afterRead &&
+          read.value.young &&
+          read.value.epoch == _authorityEpoch,
+    );
+    if (asked) {
+      _log(
+        'the ${cue.kind} of $remoteSessionId was announced again: the read on '
+        'its way answers it',
+      );
+    }
+    return asked;
+  }
+
+  void _dropCue() {
+    _cue?.budget?.cancel();
+    _cue = null;
+  }
+
+  /// A reason for re-reading went away outside a state change (the cue's
+  /// budget ran out): stop them unless another one remains.
+  void _onRereadReasonGone() {
+    if (isClosed || _needsReread(state)) return;
+    _cancelRetry();
+    _retryAttempt = 0;
   }
 
   /// `remote-session:closed`.
@@ -539,6 +778,7 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   ) async {
     final id = event.remoteSessionId;
     _closedRemotely.putIfAbsent(id, () => event.endedBy);
+    if (_cue?.remoteSessionId == id) _dropCue();
 
     final known = state;
     if (known is RemoteSessionLive) {
@@ -621,18 +861,38 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     final epoch = _authorityEpoch;
     final sequence = ++_readSequence;
     final Result<RemoteSession?> result;
-    _readsInFlight++;
+    final read = _ReadOnTheWire(epoch);
+    _readsOnTheWire[sequence] = read;
+    if (_cue case final cue? when _cueOutstanding) {
+      _log(
+        'read #$sequence left (the ${cue.kind} of ${cue.remoteSessionId} '
+        'pending, ${_readsOnTheWire.length} on the wire)',
+      );
+    }
+    read.patience = _timerFactory(_authorityReadPatience, () {
+      read.young = false;
+      if (_readsOnTheWire.containsKey(sequence)) {
+        _log(
+          'read #$sequence unanswered after '
+          '${_authorityReadPatience.inSeconds} s: it no longer holds back the '
+          're-reads (its answer still counts when it comes)',
+        );
+        _onReadReleased();
+      }
+    });
     try {
       result = await _loadCurrentRemoteSession();
     } finally {
-      _readsInFlight--;
+      _readsOnTheWire.remove(sequence);
+      read.patience?.cancel();
     }
     if (generation != _generation) return false;
     try {
       return await _adopt(emit, result, epoch, sequence, generation, reason);
     } finally {
-      // Whatever the answer, a session still suspended gets its next re-read.
-      _ensureRetry(state);
+      // Whatever the answer, a session still suspended gets its next re-read:
+      // at once if one came due while this read held it back.
+      _onReadReleased();
     }
   }
 
@@ -646,6 +906,7 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   ) async {
     switch (result) {
       case Ok<RemoteSession?>(:final value):
+        _settleCue(sequence, value);
         return _adoptAnswer(emit, value, epoch, sequence, generation, reason);
       case Err<RemoteSession?>(:final failure):
         if (sequence < _newestAnsweredRead) {
@@ -654,6 +915,7 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
           _log('a failed read overtaken by a newer answer: ignored');
           return false;
         }
+        _weighCueFailure(sequence, failure);
         // Read *now*, not before the call: a FINALIZAR or a closure that
         // happened while this read was in flight has already moved the state,
         // and that is what stands.
@@ -893,6 +1155,75 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     return true;
   }
 
+  /// A read numbered [sequence] reached the backend. If it left after the
+  /// pending cue, the backend has now said what became of that session — in
+  /// this answer, weighed by [_adoptAnswer] like any other — and the cue is
+  /// settled. A read that left before the cue may predate what it announced,
+  /// so it settles nothing.
+  void _settleCue(int sequence, RemoteSession? answer) {
+    final cue = _cue;
+    if (cue == null || sequence <= cue.afterRead) return;
+    _log(
+      'read #$sequence answered the ${cue.kind} of ${cue.remoteSessionId}: '
+      '${answer == null ? 'no session' : '${answer.id == cue.remoteSessionId ? 'that session' : 'another session'} ${answer.status.name}'}',
+    );
+    _dropCue();
+  }
+
+  /// A read numbered [sequence] failed. One that left after the pending cue
+  /// either leaves it pending — the re-reads go on — or, when the backend (or
+  /// something in front of it) refused the read rather than failed to serve
+  /// it, drops it: asking again would be refused again.
+  void _weighCueFailure(int sequence, Failure failure) {
+    final cue = _cue;
+    if (cue == null || sequence <= cue.afterRead || !_cueOutstanding) return;
+    final status = failure is ServerFailure && failure.statusCode != null
+        ? ' ${failure.statusCode}'
+        : '';
+    if (_worthRepeating(failure)) {
+      _log(
+        'read #$sequence for the ${cue.kind} of ${cue.remoteSessionId} '
+        'failed (${failure.runtimeType}$status): it will be read again',
+      );
+      return;
+    }
+    _log(
+      'read #$sequence for the ${cue.kind} of ${cue.remoteSessionId} was '
+      'refused (${failure.runtimeType}$status): not repeated; the next cue '
+      'reads again',
+    );
+    _dropCue();
+  }
+
+  /// Whether a failed `/current` read may go through if made again.
+  ///
+  /// ```text
+  /// network (timeout, refused connection, no route)    yes
+  /// 5xx, 408, 429, a body that could not be read       yes
+  /// a 401 whose renewal could not reach the backend    yes (the renewal's
+  ///                                                    own network / 5xx)
+  /// 401 that survived a renewal                        no: the token was
+  ///                                                    just renewed; another
+  ///                                                    one changes nothing
+  /// login 401 DEVICE_CREDENTIAL_REJECTED               no: the identity is
+  ///                                                    being withdrawn (reset)
+  /// 403                                                no: refused, not
+  ///                                                    failed (outside the
+  ///                                                    contract of /current;
+  ///                                                    an inactive device, or
+  ///                                                    something in front)
+  /// 400, 404, 409, any other 4xx, a storage failure    no
+  /// ```
+  static bool _worthRepeating(Failure failure) => switch (failure) {
+    NetworkFailure() => true,
+    ServerFailure(:final statusCode) =>
+      statusCode == null ||
+          statusCode >= 500 ||
+          statusCode == 408 ||
+          statusCode == 429,
+    _ => false,
+  };
+
   /// Whether a read numbered [sequence] that answered without session [id]
   /// proves the session is over: it left after this tablet first saw [id]
   /// live. A session never seen live in this run (one recovered from the
@@ -1017,6 +1348,9 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
     // recorded as `endedBy: DEVICE`, and an end the user did not ask for must
     // not read like one. See [_onAuthorityGraceExpired].
     final closeOwed = reason == RemoteSessionLocalEndReason.userRequest;
+    // Whatever a cue announced, the user (or the grace) has just ended the
+    // assistance: nothing is pursued on its behalf any more.
+    _dropCue();
     _endedHere.add(remoteSessionId);
     _endReasons[remoteSessionId] = reason;
     _lastClosure = null;
@@ -1133,6 +1467,7 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   ) async {
     _generation++;
     _authorityEpoch++;
+    _dropCue();
     _confirming = null;
     _lastClosure = null;
     _interrupted = false;
@@ -1146,6 +1481,7 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   Future<void> close() {
     _cancelGrace();
     _cancelRetry();
+    _dropCue();
     return super.close();
   }
 
@@ -1406,4 +1742,37 @@ class RemoteSessionBloc extends Bloc<RemoteSessionEvent, RemoteSessionState> {
   void _log(String message) {
     if (kDebugMode) developer.log(message, name: _loggerName);
   }
+}
+
+/// A `/current` read on the wire: the channel epoch it left in, and whether it
+/// is still young enough to hold back the re-reads (see
+/// [RemoteSessionBloc.defaultAuthorityReadPatience]).
+final class _ReadOnTheWire {
+  _ReadOnTheWire(this.epoch);
+
+  final int epoch;
+  bool young = true;
+  Timer? patience;
+}
+
+/// A session a realtime cue named, waiting for a read that reaches the
+/// backend (see [RemoteSessionBloc._cue]).
+final class _PendingCue {
+  _PendingCue(this.remoteSessionId, this.kind, {required this.afterRead});
+
+  /// As the event named it. Only ever *compared* with what reads return and
+  /// with the sessions known to be over: it is never adopted, closed or
+  /// joined because a cue named it.
+  final String remoteSessionId;
+
+  /// `creation` or `activation`, for the log.
+  final String kind;
+
+  /// The number of the last read that left before the cue. Only a read
+  /// numbered above it was served after the backend announced the change.
+  final int afterRead;
+
+  /// Ends the re-reads [RemoteSessionBloc.defaultCueRetryBudget] after the
+  /// cue.
+  Timer? budget;
 }

@@ -263,6 +263,27 @@ void main() {
 
       expect((await repository.current()).failureOrNull, isA<AuthFailure>());
     });
+
+    // Prompt 47: whether a failed read is worth repeating is decided on the
+    // status, never on a message — a 403 refuses, a 5xx may pass.
+    for (final status in [403, 500, 502, 503]) {
+      test('keeps the status of a $status in the ServerFailure', () async {
+        build([
+          _Reply(status, const {'message': 'not part of the contract'}),
+        ]);
+
+        final failure = (await repository.current()).failureOrNull;
+        expect(failure, isA<ServerFailure>());
+        expect((failure! as ServerFailure).statusCode, status);
+      });
+    }
+
+    test('a body that cannot be interpreted carries no status', () async {
+      build([const _Reply(200, {'unexpected': true})]);
+
+      final failure = (await repository.current()).failureOrNull;
+      expect((failure! as ServerFailure).statusCode, isNull);
+    });
   });
 
   group('POST /device/remote-sessions/:id/close', () {
