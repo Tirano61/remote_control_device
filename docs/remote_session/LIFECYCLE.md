@@ -1342,6 +1342,20 @@ room joined once per reconnection and never left by a late answer.
   for this prompt. (Since then: BACKEND Prompt 36 and the heartbeat watchdog
   below.)
 
+## Diagnostics are not part of the session (Prompt 48)
+
+`POST /device/diagnostics` (app version, build, battery) runs beside the remote
+session and never inside it. `DiagnosticsCoordinator` reads the device
+session, the `/devices` socket and the logins, and is read by nothing: the
+remote session, signaling, WebRTC, the capture, the video gate, the heartbeat
+watchdog and the control gate neither know about it nor wait for it. A
+publication on the wire during an assistance changes none of them (tested with
+heartbeats, commands and a peer recovery while one is held), and none of them
+publishes anything — not a frame, a heartbeat, a command or a signaling
+message. After a reconnection the publication waits behind the authority's
+REST reads (5 s settle; on the T10A it left 3.5 s after them). See
+[docs/diagnostics/DIAGNOSTICS.md](../diagnostics/DIAGNOSTICS.md).
+
 ## Heartbeat watchdog (Prompt 42)
 
 From the BACKEND Prompt 35 audit, after BACKEND Prompt 36 set the Engine.IO

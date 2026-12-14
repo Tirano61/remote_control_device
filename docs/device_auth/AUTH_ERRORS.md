@@ -129,6 +129,13 @@ Socket.IO io server disconnect ──> renew ┼── 401 + code ──> report
                                              the socket recovers on its backoff
 ```
 
+`POST /device/diagnostics` (Prompt 48) is one more authenticated REST call on
+the same `AuthenticatedDeviceRequest`: one shared renewal, one repeat, the
+rejection reported like any other route's. It adds a guard of its own — nothing
+is sent without a Device JWT or after the token epoch it started under moved —
+so diagnostics never start a login on a device that is not authorised. See
+[docs/diagnostics/DIAGNOSTICS.md](../diagnostics/DIAGNOSTICS.md).
+
 Only a renewal answered `401 DEVICE_CREDENTIAL_REJECTED` reaches
 `DeviceCredentialRevocation`. A report supersedes an attempt in flight, so a
 late login answer cannot put a refused device back in `Ready`.
@@ -379,6 +386,16 @@ new socket with the JWT the store holds now
   `Unauthorized`) and disconnections, byte for byte, in front of the real
   backend, without modifying it. `closeDevices` closes the tablet's socket
   gracefully, which a dev tunnel forwards at once.
+
+### Login events (Prompt 48)
+
+`DeviceLoginEvents` is the counterpart of `DeviceCredentialRevocation`:
+`DeviceAuthRepositoryImpl.login` reports a login **only** when its token became
+the session token (startup or a renewal, by the socket or by any REST call). A
+login overtaken by a withdrawal — the epoch moved while it was on the wire —
+installs nothing and reports nothing. The event carries nothing and authorises
+nothing; diagnostics use it to publish after every login, as their contract
+asks.
 
 ## Why a confirmed rejection keeps the credential
 

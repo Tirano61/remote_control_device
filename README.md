@@ -114,6 +114,12 @@ web does not send them yet. `set_text` is why the service can retrieve window co
 which it uses only to find the focused field during an authorised assistance. See
 [docs/webrtc/CONTROL_CHANNEL.md](docs/webrtc/CONTROL_CHANNEL.md).
 
+While the session is `READY` the tablet also publishes its installed app
+version and build, battery level and charging state
+(`POST /device/diagnostics`): after every login and on relevant changes, at
+most once a minute, informative only. See
+[docs/diagnostics/DIAGNOSTICS.md](docs/diagnostics/DIAGNOSTICS.md).
+
 Not implemented yet: kiosk mode.
 
 ## Realtime presence
@@ -141,7 +147,9 @@ while the screen is being shared and holds no socket of its own (see
 [docs/webrtc/SCREEN_SHARING.md](docs/webrtc/SCREEN_SHARING.md#the-foreground-service)).
 Outside a capture nothing holds the process, so Android may suspend it once the
 app leaves the foreground: the socket then drops and the backend reports the
-device `OFFLINE` until it is reopened.
+device `OFFLINE` until it is reopened. Diagnostics add no service, job or alarm
+of their own: while the process is stopped nothing is published, and the
+backend keeps the last values with their `reportedAt`.
 
 ## Checks
 
