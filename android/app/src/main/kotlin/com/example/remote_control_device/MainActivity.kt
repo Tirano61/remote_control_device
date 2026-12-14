@@ -7,8 +7,9 @@ import io.flutter.embedding.engine.FlutterEngine
 /**
  * The Flutter activity, and a place to register channels — nothing more.
  *
- * It registers the bridges for screen capture, for the accessibility service and for the default
- * network's comings and goings ([NetworkAvailabilityChannel]). They are wired
+ * It registers the bridges for screen capture, for the accessibility service, for the default
+ * network's comings and goings ([NetworkAvailabilityChannel]) and for the battery the diagnostics
+ * report ([BatteryStatusChannel]). They are wired
  * here because this is where a `BinaryMessenger` first exists, and they are unwired again when
  * the engine goes, so a handler never outlives the engine it answers on.
  *
@@ -23,6 +24,7 @@ class MainActivity : FlutterActivity() {
     private var mediaProjectionChannel: MediaProjectionChannel? = null
     private var remoteControlChannel: RemoteControlAccessibilityChannel? = null
     private var networkAvailabilityChannel: NetworkAvailabilityChannel? = null
+    private var batteryStatusChannel: BatteryStatusChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -42,9 +44,14 @@ class MainActivity : FlutterActivity() {
         networkAvailabilityChannel = NetworkAvailabilityChannel(applicationContext).also {
             it.attachTo(flutterEngine.dartExecutor.binaryMessenger)
         }
+        batteryStatusChannel = BatteryStatusChannel(applicationContext).also {
+            it.attachTo(flutterEngine.dartExecutor.binaryMessenger)
+        }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        batteryStatusChannel?.detach()
+        batteryStatusChannel = null
         networkAvailabilityChannel?.detach()
         networkAvailabilityChannel = null
         remoteControlChannel?.detach()
