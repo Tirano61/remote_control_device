@@ -1,5 +1,6 @@
 import 'package:remote_control_device/core/network/api_exception.dart';
 import 'package:remote_control_device/core/result/result.dart';
+import 'package:remote_control_device/core/session/device_login_events.dart';
 import 'package:remote_control_device/core/session/device_token_store.dart';
 import 'package:remote_control_device/features/device/data/datasources/device_auth_remote_data_source.dart';
 import 'package:remote_control_device/features/device/data/models/device_login_request_model.dart';
@@ -13,11 +14,16 @@ class DeviceAuthRepositoryImpl implements DeviceAuthRepository {
   const DeviceAuthRepositoryImpl({
     required DeviceAuthRemoteDataSource remoteDataSource,
     required DeviceTokenStore tokenStore,
+    DeviceLoginEvents? loginEvents,
   }) : _remoteDataSource = remoteDataSource,
-       _tokenStore = tokenStore;
+       _tokenStore = tokenStore,
+       _loginEvents = loginEvents;
 
   final DeviceAuthRemoteDataSource _remoteDataSource;
   final DeviceTokenStore _tokenStore;
+
+  /// Told about every login whose token was installed. Nothing else.
+  final DeviceLoginEvents? _loginEvents;
 
   @override
   Future<Result<DeviceSession>> login(DeviceCredentials credentials) async {
@@ -34,7 +40,10 @@ class DeviceAuthRepositoryImpl implements DeviceAuthRepository {
       // withdrawn in the meantime (a confirmed refusal, a stop, a newer
       // attempt). Then it is not installed: the caller that started this login
       // has been superseded, and its own generation check discards the answer.
-      if (_tokenStore.epoch == epoch) _tokenStore.save(session.token);
+      if (_tokenStore.epoch == epoch) {
+        _tokenStore.save(session.token);
+        _loginEvents?.report();
+      }
       return Ok(session);
     } on ApiException catch (exception) {
       return Err(mapApiException(exception));
