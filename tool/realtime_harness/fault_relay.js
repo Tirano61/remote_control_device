@@ -48,6 +48,10 @@
  *   holdCloseMs ms       the next device close is held ms before it is
  *                        forwarded, so the other side can close first while it
  *                        is in flight (Prompt 39)
+ *   failNextDiagnostics n
+ *                        the next n POST /device/diagnostics are answered with
+ *                        failDiagnosticsStatus (503 unless set) without
+ *                        reaching the backend: nothing is stored (Prompt 48)
  *   holdCurrentMs ms     the next GET /device/remote-sessions/current is
  *                        forwarded at once, and the backend's answer is held
  *                        here ms before it reaches the tablet: a read served
@@ -67,10 +71,13 @@
  *   deviceClose "<id>"   POST /device/remote-sessions/<id>/close
  *   deviceCurrent true   GET /device/remote-sessions/current
  *
- * Privacy: request and response bodies are never logged, with one exception:
+ * Privacy: request and response bodies are never logged, with two exceptions:
  * the answer to a device close (and to the two diagnostics above) is
  * summarised as its id, status, endedBy and endedAt - operational fields of the
- * contract, nothing secret. A Device JWT is only ever recorded as `tok#n`, the
+ * contract, nothing secret; and every POST /device/diagnostics is logged with
+ * the readings it carried (app version, build, battery level, charging - the
+ * four contract fields, which hold nothing secret), the names of any other
+ * keys, and the answer's applied / code / retryAfterSeconds (Prompt 48). A Device JWT is only ever recorded as `tok#n`, the
  * order in which this relay first saw it; the mapping lives in memory and dies
  * with the process.
  *
@@ -120,6 +127,34 @@ const faults = {
   loseCloseResponses: 0,
   holdCloseMs: 0,
   holdCurrentMs: 0,
+  failNextDiagnostics: 0,
+  failDiagnosticsStatus: 503,
+};
+const DIAGNOSTICS_FIELDS = ['appVersion', 'appBuildNumber', 'batteryLevel', 'isCharging'];
+
+/** The readings of a diagnostics body, and the names of anything else in it. */
+const diagnosticsSent = (buffer) => {
+  try {
+    const json = JSON.parse(buffer.toString('utf8'));
+    if (!json || typeof json !== 'object') return { body: typeof json };
+    const sent = {};
+    for (const k of DIAGNOSTICS_FIELDS) if (k in json) sent[k] = json[k];
+    const extra = Object.keys(json).filter((k) => !DIAGNOSTICS_FIELDS.includes(k));
+    return extra.length ? { ...sent, extraKeys: extra } : sent;
+  } catch (_) {
+    return { body: 'unparsed' };
+  }
+};
+
+/** applied, or the code and wait of a refusal; nothing else. */
+const diagnosticsAnswer = (buffer) => {
+  try {
+    const json = JSON.parse(buffer.toString('utf8'));
+    if ('applied' in json) return { applied: json.applied };
+    return { code: json.code ?? null, retryAfterSeconds: json.retryAfterSeconds ?? null };
+  } catch (_) {
+    return { answer: 'unparsed' };
+  }
 };
 let currentCount = 0;
 // The Authorization header of the last /device/ request, for the diagnostics.
@@ -228,6 +263,43 @@ const server = http.createServer((req, res) => {
   }
   const closeMatch = req.method === 'POST' ? CLOSE_PATH.exec(req.url) : null;
   const headers = { ...req.headers, host: UPSTREAM.host };
+
+  if (req.method === 'POST' && req.url.split('?')[0] === '/device/diagnostics') {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const entry = { ev: 'diagnostics', auth: bearer(req.headers), sent: diagnosticsSent(body) };
+      if (faults.failNextDiagnostics > 0) {
+        faults.failNextDiagnostics--;
+        const status = faults.failDiagnosticsStatus;
+        res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ statusCode: status, message: 'synthesised' }));
+        log({ ...entry, status, note: 'synthesised by relay (failNextDiagnostics)' });
+        return;
+      }
+      const up = http.request(
+        { hostname: UPSTREAM.hostname, port: UPSTREAM.port, path: req.url, method: req.method, headers },
+        (upRes) => {
+          const answer = [];
+          upRes.on('data', (c) => answer.push(c));
+          upRes.on('end', () => {
+            const buffer = Buffer.concat(answer);
+            res.writeHead(upRes.statusCode, upRes.headers);
+            res.end(buffer);
+            log({ ...entry, status: upRes.statusCode, ...diagnosticsAnswer(buffer) });
+          });
+        },
+      );
+      up.on('error', (e) => {
+        res.writeHead(502);
+        res.end();
+        log({ ...entry, status: 502, error: e.code });
+      });
+      up.end(body);
+    });
+    return;
+  }
 
   if (isCurrentSession) {
     const n = ++currentCount;
@@ -461,6 +533,8 @@ http
         if (typeof cmd.holdCloseMs === 'number') faults.holdCloseMs = cmd.holdCloseMs;
         if (typeof cmd.holdCurrentMs === 'number') faults.holdCurrentMs = cmd.holdCurrentMs;
         if (typeof cmd.failNextCurrent === 'number') faults.failNextCurrent = cmd.failNextCurrent;
+        if (typeof cmd.failNextDiagnostics === 'number') faults.failNextDiagnostics = cmd.failNextDiagnostics;
+        if (typeof cmd.failDiagnosticsStatus === 'number') faults.failDiagnosticsStatus = cmd.failDiagnosticsStatus;
         if (typeof cmd.deviceClose === 'string' || cmd.deviceCurrent === true) {
           const isClose = typeof cmd.deviceClose === 'string';
           if (isClose && !/^[0-9a-f-]{36}$/i.test(cmd.deviceClose)) return reply(400, { error: 'not a UUID' });

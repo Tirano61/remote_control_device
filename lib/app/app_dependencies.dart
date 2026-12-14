@@ -3,6 +3,7 @@ import 'dart:io' show Platform;
 import 'package:remote_control_device/core/config/app_config.dart';
 import 'package:remote_control_device/core/network/api_client.dart';
 import 'package:remote_control_device/core/session/device_credential_revocation.dart';
+import 'package:remote_control_device/core/session/device_login_events.dart';
 import 'package:remote_control_device/core/session/device_token_store.dart';
 import 'package:remote_control_device/features/device/data/datasources/device_auth_remote_data_source.dart';
 import 'package:remote_control_device/features/device/data/datasources/device_enrollment_remote_data_source.dart';
@@ -26,6 +27,13 @@ import 'package:remote_control_device/features/device/domain/usecases/enroll_dev
 import 'package:remote_control_device/features/device/domain/usecases/load_device_credentials.dart';
 import 'package:remote_control_device/features/device/domain/usecases/renew_device_token.dart';
 import 'package:remote_control_device/features/device/domain/usecases/suspend_device_authorization.dart';
+import 'package:remote_control_device/features/diagnostics/data/datasources/device_diagnostics_remote_data_source.dart';
+import 'package:remote_control_device/features/diagnostics/data/platform/event_channel_battery_monitor.dart';
+import 'package:remote_control_device/features/diagnostics/data/platform/package_info_app_build_source.dart';
+import 'package:remote_control_device/features/diagnostics/data/repositories/device_diagnostics_repository_impl.dart';
+import 'package:remote_control_device/features/diagnostics/domain/services/app_build_source.dart';
+import 'package:remote_control_device/features/diagnostics/domain/services/battery_monitor.dart';
+import 'package:remote_control_device/features/diagnostics/domain/usecases/publish_device_diagnostics.dart';
 import 'package:remote_control_device/features/remote_control/data/method_channel_remote_control_accessibility_client.dart';
 import 'package:remote_control_device/features/remote_control/domain/remote_control_accessibility_client.dart';
 import 'package:remote_control_device/features/remote_session/data/datasources/remote_session_remote_data_source.dart';
@@ -80,6 +88,9 @@ class AppDependencies {
     required this.screenCaptureClient,
     required this.remoteControlAccessibility,
     required this.networkMonitor,
+    required this.loginEvents,
+    required this.publishDeviceDiagnostics,
+    required this.batteryMonitor,
   });
 
   factory AppDependencies.bootstrap({
@@ -92,11 +103,14 @@ class AppDependencies {
     ScreenCaptureClient? screenCaptureClient,
     RemoteControlAccessibilityClient? remoteControlAccessibility,
     NetworkAvailabilityMonitor? networkMonitor,
+    BatteryMonitor? batteryMonitor,
+    AppBuildSource? appBuildSource,
   }) {
     final resolvedConfig = config ?? AppConfig.fromEnvironment();
     final tokenStore = InMemoryDeviceTokenStore();
     final apiClient = ApiClient(config: resolvedConfig, tokenStore: tokenStore);
     final credentialRevocation = DeviceCredentialRevocation();
+    final loginEvents = DeviceLoginEvents();
 
     final storage =
         credentialsStorage ?? const SecureDeviceCredentialsStorage();
@@ -109,6 +123,7 @@ class AppDependencies {
     final DeviceAuthRepository authRepository = DeviceAuthRepositoryImpl(
       remoteDataSource: DeviceAuthRemoteDataSourceImpl(apiClient),
       tokenStore: tokenStore,
+      loginEvents: loginEvents,
     );
 
     final loadDeviceCredentials = LoadDeviceCredentials(storage);
@@ -123,7 +138,7 @@ class AppDependencies {
       renewDeviceToken: renewDeviceToken,
       revocation: credentialRevocation,
     );
-    // One [AuthenticatedDeviceRequest] for both features, so that several
+    // One [AuthenticatedDeviceRequest] for every feature, so that several
     // endpoints hitting an expired Device JWT at the same moment share a single
     // login instead of starting one each.
     final SupportRepository supportRepository = SupportRepositoryImpl(
@@ -135,6 +150,11 @@ class AppDependencies {
           remoteDataSource: RemoteSessionRemoteDataSourceImpl(apiClient),
           authenticatedRequest: authenticatedRequest,
         );
+    final diagnosticsRepository = DeviceDiagnosticsRepositoryImpl(
+      remoteDataSource: DeviceDiagnosticsRemoteDataSourceImpl(apiClient),
+      authenticatedRequest: authenticatedRequest,
+      tokenStore: tokenStore,
+    );
 
     return AppDependencies._(
       config: resolvedConfig,
@@ -198,6 +218,18 @@ class AppDependencies {
           (Platform.isAndroid
               ? EventChannelNetworkAvailabilityMonitor()
               : const SilentNetworkAvailabilityMonitor()),
+      loginEvents: loginEvents,
+      publishDeviceDiagnostics: PublishDeviceDiagnostics(
+        appBuild: appBuildSource ?? PackageInfoAppBuildSource(),
+        repository: diagnosticsRepository,
+      ),
+      // ACTION_BATTERY_CHANGED, watched only while the device session is
+      // READY. Nothing to watch anywhere else: diagnostics go without it.
+      batteryMonitor:
+          batteryMonitor ??
+          (Platform.isAndroid
+              ? EventChannelBatteryMonitor()
+              : const SilentBatteryMonitor()),
     );
   }
 
@@ -275,4 +307,16 @@ class AppDependencies {
   /// to try again as soon as a network is back, and nothing more. See
   /// `DeviceRealtimeBloc`, "The network coming back".
   final NetworkAvailabilityMonitor networkMonitor;
+
+  /// Every login whose Device JWT was installed, from wherever it happened.
+  /// Owned here; closed with the application.
+  final DeviceLoginEvents loginEvents;
+
+  /// `POST /device/diagnostics` with what is known right now: the installed
+  /// version and build, and the battery reading it is handed. When to call it
+  /// is `DiagnosticsReporter`'s decision.
+  final PublishDeviceDiagnostics publishDeviceDiagnostics;
+
+  /// Android's battery level and charging state, for diagnostics only.
+  final BatteryMonitor batteryMonitor;
 }

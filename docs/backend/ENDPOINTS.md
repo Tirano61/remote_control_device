@@ -55,6 +55,12 @@ User JWT     2h    (fixed in code)
 Device JWT   24h   (DEVICE_JWT_EXPIRES_IN, default 24h)
 ```
 
+A User JWT also stops being valid before it expires when an `admin` deactivates
+or reactivates the account (`PATCH /auth/users/:id`): every token issued before
+that change is rejected with `401` from then on, **even after the account is
+active again**. The user has to log in again. Clients do not need to read
+anything from the token for this; they only see `401`.
+
 ### Roles
 
 Roles are the `ValidRoles` enum:
@@ -72,7 +78,8 @@ of an account created without an explicit `roles` array.
 
 Accounts are created only by an `admin` through `POST /auth/register`. There is
 no public self-registration, and no endpoint changes the roles of an account
-that already exists.
+that already exists. An `admin` can deactivate and reactivate an account through
+`PATCH /auth/users/:id`; deactivating it revokes its access immediately.
 
 A route documented as `User JWT — roles: admin, tecnico` accepts a token whose
 user holds **at least one** of those roles.
@@ -80,6 +87,11 @@ user holds **at least one** of those roles.
 Holding `admin` does **not** bypass ownership rules. Where an endpoint is
 ownership-scoped (remote sessions, for example), an `admin` still has to be the
 technician the row belongs to.
+
+The one exception is a read: `GET /remote-sessions/history` lets an `admin` list
+the sessions of every technician. It changes nothing else — an `admin` still
+cannot read one session by id, activate it or close it unless they are its
+technician. See [GET /remote-sessions/history](#get-remote-sessionshistory).
 
 ### Validation
 
@@ -89,7 +101,10 @@ A global `ValidationPipe` runs with `whitelist: true` and
 * any property that is not part of the DTO makes the whole request fail with
   `400`, it is not silently dropped;
 * every `:id` path parameter documented as a UUID is parsed with
-  `ParseUUIDPipe`, so a non-UUID value returns `400` before the handler runs.
+  `ParseUUIDPipe`, so a non-UUID value returns `400` before the handler runs;
+* the same applies to query strings: an undocumented query parameter makes a
+  request with a query DTO (`GET /support-requests`,
+  `GET /remote-sessions/history`) fail with `400`.
 
 ### Common errors
 
@@ -102,6 +117,7 @@ A global `ValidationPipe` runs with `whitelist: true` and
       must not confirm that somebody else's resource exists.
 409 — The resource exists and belongs to the caller, but its current state
       does not allow the requested transition.
+429 — Rate limit reached (only POST /device/diagnostics, with a code).
 500 — Unexpected server error.
 ```
 
@@ -118,10 +134,22 @@ it does, that `code` is part of the contract and clients may branch on it.
 ```text
 code                         status  endpoint
 DEVICE_CREDENTIAL_REJECTED   401     POST /device-auth/login
+USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
+USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
+REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
+                             403     GET /remote-sessions/history
+DEVICE_DIAGNOSTICS_RATE_LIMITED
+                             429     POST /device/diagnostics
 ```
 
-This is the only application error code the REST API emits today. Every other
-error response has no `code` field.
+These are the only application error codes the REST API emits today. Every
+other error response has no `code` field. `USER_SELF_DEACTIVATION` and
+`USER_REVOCATION_INCOMPLETE` are explained in
+[PATCH /auth/users/:id](#patch-authusersid);
+`REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
+[GET /remote-sessions/history](#get-remote-sessionshistory);
+`DEVICE_DIAGNOSTICS_RATE_LIMITED` in
+[POST /device/diagnostics](#post-devicediagnostics).
 
 The `/devices` Socket.IO handshake has its own codes (`DEVICE_AUTH_UNAUTHORIZED`,
 `DEVICE_AUTH_UNAVAILABLE`), carried in `connect_error`, not in an HTTP body. They
@@ -243,8 +271,8 @@ if the database holds no administrator yet. It never promotes an existing
 account. Details in `postman/README.md`. No HTTP endpoint takes part in this and
 the Flutter clients are not involved.
 
-Changing the roles of an existing account, deactivating it or deleting it is
-also not exposed through the API yet.
+Deactivating and reactivating an account is `PATCH /auth/users/:id`. Changing
+the roles of an existing account, or deleting it, is not exposed through the API.
 
 ## POST /auth/login
 
@@ -301,6 +329,9 @@ Notes:
 An inactive user cannot log in. Wrong password and unknown email answer the
 same `401`.
 
+After an `admin` reactivates an account, logging in again is the only way back:
+tokens issued before the deactivation stay invalid.
+
 ## GET /auth/check-status
 
 ```text
@@ -336,12 +367,151 @@ Response 200:
 Errors:
 
 ```text
-401 — Token missing, invalid or expired; user no longer exists; user is inactive.
+401 — Token missing, invalid or expired; user no longer exists; user is inactive;
+      or the token was issued before the account was deactivated or
+      reactivated (even if it is active again now).
 ```
 
 Notes:
 The returned token is newly signed with a fresh 2h lifetime. The client should
 replace the stored token with it.
+
+A token issued before a deactivation cannot be renewed here, neither while the
+account is inactive nor after it is reactivated: the web app must send the user
+back to the login screen on `401`.
+
+## PATCH /auth/users/:id
+
+```text
+CLIENT: administrative (remote_control_web, admin only)
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+Deactivates or reactivates a user account. Deactivating a technician is a
+**revocation**: when the request answers `200`, the technician has already lost
+every form of access (see Notes).
+
+This is not a user management API: `isActive` is the only field that can be
+changed.
+
+Path params:
+
+```text
+id — user UUID
+```
+
+Request:
+
+```json
+{
+  "isActive": false
+}
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `isActive` | boolean | yes | `true` reactivates, `false` deactivates |
+
+Any other property (`roles`, `email`, `password`, `fullName`, an actor id...)
+fails the whole request with `400` and nothing is applied. The administrator who
+makes the change is always the owner of the token, never something in the body.
+
+Response 200:
+
+```json
+{
+  "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "email": "tecnico@example.com",
+  "fullName": "Ana Torres",
+  "roles": ["tecnico"],
+  "isActive": false
+}
+```
+
+No `password`, no token and no internal token data are returned.
+
+Errors:
+
+```text
+400 — Validation failed (isActive missing or not a boolean, any other property),
+      or id is not a valid UUID.
+401 — Not authenticated; or the calling admin was deactivated (or its token
+      superseded) while the request was being processed.
+403 — Authenticated without the admin role (tecnico, sales, user). Also if the
+      caller lost the admin role while the request was being processed.
+404 — User not found.
+409 — code USER_SELF_DEACTIVATION: an admin tried to deactivate their own
+      account. Nothing is applied.
+500 — The database failed: nothing was applied (the account keeps its state,
+      no session was closed, no connection was cut). Retrying is safe.
+500 — code USER_REVOCATION_INCOMPLETE: the change WAS saved and the live
+      sessions were closed, but part of the realtime revocation failed. Repeat
+      the same request: it is safe and applies the revocation again.
+```
+
+Notes:
+Setting `isActive: false` is applied in this order, and the `200` is only sent
+when all of it is done:
+
+1. In ONE transaction: the account row (and the calling admin's row) is locked,
+   the admin is re-checked (still active and still `admin`), `isActive` is set
+   to `false`, the account's token generation is advanced, and every live
+   remote session of that user as a technician (`CONNECTING` or `ACTIVE`) is
+   closed with `endedBy: "SYSTEM"`; its support request becomes `COMPLETED`.
+   Either all of that commits or nothing does. Historical `CLOSED` sessions and
+   sessions of other technicians are never touched.
+2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted
+   to both sides of each closed session, and then every open `/technicians`
+   socket of the user is **force-closed**.
+3. From that moment no handshake, `remote-session:join` or `webrtc:*` message of
+   the user succeeds, including ones that were already in flight. See
+   "Technician deactivation" and "Revocation" in [REALTIME.md](REALTIME.md).
+
+After the `200`:
+
+* every REST call with any token of that user answers `401`, and so does
+  `POST /auth/login`;
+* `POST /remote-sessions` answers `401`, including a creation that was already
+  in progress: creation waits for the deactivation and then reads the account as
+  inactive. A creation that got there first is committed, and the deactivation
+  then closes that new session with `SYSTEM`;
+* the tablets of the closed sessions are notified; they stay online.
+
+Rules:
+
+```text
+admin deactivates a tecnico / sales / user / other admin   200
+admin deactivates itself                                   409 USER_SELF_DEACTIVATION
+tecnico, sales or user calls the endpoint                  403
+deactivate an account that is already inactive            200, isActive unchanged;
+                                                           any live session left over
+                                                           is closed, sockets swept
+reactivate an inactive account                             200, see below
+reactivate an account that is already active               200, nothing happens
+```
+
+Because nobody can deactivate themselves and the caller must be an active
+`admin` (checked with its row locked), there is always at least one active
+`admin`: two admins deactivating each other at the same time end with one
+`200` and one `401`.
+
+Reactivation (`isActive: true` on an inactive account) also advances the token
+generation, so **no token issued before the deactivation works again**. The
+user logs in and gets a new one. Nothing from before comes back: closed sessions
+stay `CLOSED` (with their original `endedAt` and `endedBy`), old sockets stay
+closed, and a new assistance needs a new support request that the device user
+accepts again. If anything was still live from a deactivation made outside the
+API (directly in PostgreSQL), the reactivation closes it with `SYSTEM` and
+sweeps those sockets.
+
+Deactivating an account with no technician role (`sales`, `user`) behaves the
+same way; such an account simply has no sessions or `/technicians` sockets.
+
+Every change is logged on the server with the ids of the account, of the admin
+and of the closed sessions (no emails, tokens or passwords).
 
 ---
 
@@ -401,6 +571,9 @@ Response 201:
   "appVersion": "1.0.0",
   "isActive": true,
   "isOnline": false,
+  "lastConnectedAt": null,
+  "lastDisconnectedAt": null,
+  "diagnostics": null,
   "createdAt": "2026-03-11T09:14:02.000Z",
   "updatedAt": "2026-03-11T09:14:02.000Z"
 }
@@ -422,6 +595,11 @@ Notes:
 `isOnline` is realtime presence, computed per request; it is not a database
 column. It must not be confused with `isActive`, the persisted administrative
 state. A registered but disconnected device is `isActive: true, isOnline: false`.
+
+`lastConnectedAt` and `lastDisconnectedAt` are always `null` on creation: the
+device has never connected. See [Presence timestamps](#presence-timestamps).
+`diagnostics` is also `null`: the device has never published diagnostics. See
+[Device diagnostics](#device-diagnostics).
 
 ## GET /devices
 
@@ -453,6 +631,15 @@ Response 200:
     "appVersion": "1.0.0",
     "isActive": true,
     "isOnline": true,
+    "lastConnectedAt": "2026-03-12T07:58:41.512Z",
+    "lastDisconnectedAt": "2026-03-11T18:02:13.087Z",
+    "diagnostics": {
+      "appVersion": "1.4.0",
+      "appBuildNumber": "42",
+      "batteryLevel": 78,
+      "isCharging": true,
+      "reportedAt": "2026-03-12T07:58:44.903Z"
+    },
     "createdAt": "2026-03-11T09:14:02.000Z",
     "updatedAt": "2026-03-11T09:20:31.000Z"
   }
@@ -474,7 +661,211 @@ with more than one instance a device connected elsewhere would read as
 Every change of a device's `isOnline` is announced on `/technicians` with
 `device:presence-updated` (payload `{ deviceId }` only), so a console that shows
 this list re-reads it on that event — see [REALTIME.md](REALTIME.md). The event
-is only a trigger: this response is the source of truth.
+is only a trigger: this response is the source of truth. A `GET` issued on
+receipt already carries the new `isOnline` and the `lastConnectedAt` /
+`lastDisconnectedAt` of that transition.
+
+The list is one database read, whatever the number of devices: `isOnline`, the
+presence timestamps and `diagnostics` add no query per device.
+
+`diagnostics` (the last diagnostics the tablet published) is described in
+[Device diagnostics](#device-diagnostics). It has no realtime event:
+`device:presence-updated` is not emitted when it changes.
+
+## Presence timestamps
+
+Every device object of this group (`POST /devices`, `GET /devices`,
+`GET /devices/:id`, `PATCH /devices/:id`) carries two persisted presence
+timestamps:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `lastConnectedAt` | ISO 8601 string, UTC, or `null` | The last time the backend **accepted** an authenticated `/devices` Socket.IO connection of the device. |
+| `lastDisconnectedAt` | ISO 8601 string, UTC, or `null` | The last time the backend **detected the end** of the device's presence (`ONLINE -> OFFLINE`). |
+
+They are stored in PostgreSQL and survive a backend restart. They are added to
+the existing object: no field was removed or renamed, and `isOnline`,
+`isActive` and `updatedAt` keep their meaning.
+
+When each one is written:
+
+```text
+lastConnectedAt     every authenticated socket the backend accepts and registers
+                    in presence: the first one (OFFLINE -> ONLINE) and also a
+                    second simultaneous one (the device was already ONLINE)
+lastDisconnectedAt  the device's LAST socket goes away, whatever the cause:
+                      the app or the OS closes the connection
+                      the network is lost and the heartbeat detects it
+                      PATCH /devices/:id with isActive: false
+                      successful POST /device-enrollment/activate (re-enrollment)
+```
+
+Never written:
+
+```text
+on an Engine.IO ping/pong, a signaling message (remote-session:join, webrtc:*)
+  or any remote-control command
+on a REST call of the device (login, check-status, support requests...)
+on a rejected handshake: no or invalid token, revoked credential, deactivated
+  or unknown device, device revoked while its handshake was in flight
+when one socket closes and another one of the same device is still connected
+on the late disconnect of a socket that was already removed
+```
+
+How to read them:
+
+| `isOnline` | Timestamps | Meaning |
+|---|---|---|
+| `false` | both `null` | Never connected since this field exists. Devices created before this version start with `null` even if they had connected earlier. |
+| `true` | `lastConnectedAt` set | Connected now. `lastConnectedAt` is the most recently accepted socket, which is not necessarily the start of the current online period: a reconnection whose new socket arrives before the old one is dropped keeps the device `ONLINE` and moves `lastConnectedAt`. |
+| `false` | `lastDisconnectedAt >= lastConnectedAt` | Disconnected. Its last presence ended at `lastDisconnectedAt`. |
+| `false` | `lastDisconnectedAt` `null` or earlier than `lastConnectedAt` | Disconnected, but the end of its last presence was **not** recorded: the backend process stopped without closing the sockets (see below). The device was last accepted at `lastConnectedAt`; when it actually left is unknown. |
+
+* `lastDisconnectedAt` is the time of **detection**, not of the drop. A clean
+  close is detected immediately; a connection the network silently stopped
+  delivering is detected by the heartbeat, up to `pingInterval + pingTimeout`
+  (20 s by default) after the drop. The backend does not know when the tablet
+  really stopped answering and does not try to guess it.
+* No reason is stored: these fields do not say whether the device disconnected,
+  lost its network, was deactivated or was re-enrolled.
+* There is no "last seen" field. Knowing the last moment a connected device was
+  heard would require writing on every heartbeat, which the backend
+  deliberately does not do. While the device is `ONLINE`, `isOnline: true` is
+  the only live signal.
+* `updatedAt` does **not** change when a device connects or disconnects: it
+  still means the last edit of the device record.
+* Clients cannot set either field: `PATCH /devices/:id` rejects them with `400`.
+
+Consistency:
+
+* Each field only moves forward. The instant is taken by the backend at the
+  transition and written with a conditional `UPDATE` (`column IS NULL OR
+  column < instant`), so a late or retried write never replaces a more recent
+  value, and connecting/disconnecting writes do not overwrite each other.
+* The write is done in the background and never blocks or rejects a connection.
+  The instance that observed the transition answers the most recent of the
+  stored value and the instant it observed, so a `GET` right after
+  `device:presence-updated` is up to date even if PostgreSQL has not confirmed
+  the write yet.
+* If PostgreSQL rejects the write it is retried after 1 s and after 5 s, with
+  the same instant. If it still fails, this backend instance keeps answering the
+  observed value until it restarts; after a restart the older persisted value
+  is returned again.
+
+Backend restart:
+
+* The persisted timestamps survive. `isOnline` is rebuilt from the sockets that
+  reconnect to the new process: every device reads `isOnline: false` until it
+  reconnects, which writes a new `lastConnectedAt`.
+* If the process ends **without** closing its sockets (crash, `kill`, or a
+  `SIGINT`/`SIGTERM` — the production entry point does not enable Nest shutdown
+  hooks), no `lastDisconnectedAt` is written for the devices that were
+  connected. The backend does not reconcile this at startup and never invents a
+  disconnection time: those devices show the last row of the table above.
+* When the application is closed in an orderly way (`app.close()`), Socket.IO
+  closes every socket first, their `lastDisconnectedAt` are written, and the
+  database connection is closed only after those writes finish.
+
+Single-instance deployment is assumed, as for `isOnline`.
+
+The device object embedded in support requests (`GET /support-requests`,
+`GET /support-requests/:id`) and in remote sessions does **not** carry these
+fields.
+
+PostgreSQL schema: the two columns are `timestamp` (without time zone, like
+every other date of the schema) and nullable. With the current
+`synchronize: true`, the first start of this version runs exactly:
+
+```sql
+ALTER TABLE "devices" ADD "lastConnectedAt" TIMESTAMP
+ALTER TABLE "devices" ADD "lastDisconnectedAt" TIMESTAMP
+```
+
+No other table, column or index changes; existing rows keep their data and get
+`null` in both columns. Adding a nullable column without a default does not
+rewrite the table.
+
+## Device diagnostics
+
+Every device object of this group (`POST /devices`, `GET /devices`,
+`GET /devices/:id`, `PATCH /devices/:id`) carries `diagnostics`: the last basic
+diagnostics **the tablet itself** published with
+[POST /device/diagnostics](#post-devicediagnostics).
+
+```json
+"diagnostics": {
+  "appVersion": "1.4.0",
+  "appBuildNumber": "42",
+  "batteryLevel": 78,
+  "isCharging": true,
+  "reportedAt": "2026-12-11T13:45:00.000Z"
+}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `diagnostics` | object or `null` | `null`: the backend never accepted a diagnostics publication from this device. Every device created before this version starts with `null`, and so does every device until it publishes. |
+| `diagnostics.appVersion` | string or `null` | App version the installed app reported (`versionName`). `null`: never reported. |
+| `diagnostics.appBuildNumber` | string or `null` | Build number the installed app reported, as text (`versionCode` on Android). `null`: never reported. |
+| `diagnostics.batteryLevel` | integer 0–100 or `null` | Battery percentage. `null`: never reported. |
+| `diagnostics.isCharging` | boolean or `null` | The device was charging. `null`: never reported. |
+| `diagnostics.reportedAt` | ISO 8601 string, UTC | The last time the backend **received and accepted** a diagnostics publication of the device. Never `null` inside the object. |
+
+How to read it:
+
+* Each field is the last value received **for that field**, not necessarily in
+  the same publication as the others: a partial publication only replaces what
+  it carries. Inside the object, `null` means "never reported", not "unknown
+  now".
+* It is informative only. It authorizes nothing, and `reportedAt` is the
+  backend's reception time, not the tablet's clock.
+* `reportedAt` does **not** say the device is connected — `isOnline` does. A
+  device can have recent diagnostics and be `isOnline: false`.
+* It is persisted: it survives backend restarts, a deactivation and a
+  re-enrollment (the last values stay visible; a re-enrolled device updates them
+  with its new token).
+* The top-level `appVersion` is a **different** field: the version declared at
+  activation (`POST /device-enrollment/activate`) or edited by a technician.
+  Diagnostics never change it. For "which version is installed now", use
+  `diagnostics.appVersion` when it is not `null`.
+* It is read-only for the API: `POST /devices` and `PATCH /devices/:id` reject
+  `diagnostics` and every `diagnostics*` column name with `400`. Only the device
+  writes it, with its own Device JWT.
+* Publishing diagnostics does not change `updatedAt`, `isOnline`,
+  `lastConnectedAt` or `lastDisconnectedAt`.
+* Who can read it does not change: the same `admin`/`tecnico` roles as the rest
+  of the object. No public endpoint exposes it, and it carries no credential,
+  token or socket id.
+* `GET /devices` is still one database read.
+* The device object embedded in support requests and in remote sessions does
+  **not** carry it.
+
+No realtime event: a diagnostics publication emits nothing on `/technicians` —
+in particular, **not** `device:presence-updated`. A console reads `diagnostics`
+through `GET /devices` / `GET /devices/:id`: when it loads the screen, when it
+already re-reads on `device:presence-updated`, and on a manual refresh. A
+publication the tablet sends right after connecting may therefore show only on
+the console's next read.
+
+PostgreSQL schema: five nullable columns on `devices` and one check constraint.
+With the current `synchronize: true`, the first start of this version runs
+exactly:
+
+```sql
+ALTER TABLE "devices" ADD "diagnosticsAppVersion" text
+ALTER TABLE "devices" ADD "diagnosticsAppBuildNumber" text
+ALTER TABLE "devices" ADD "diagnosticsBatteryLevel" smallint
+ALTER TABLE "devices" ADD "diagnosticsIsCharging" boolean
+ALTER TABLE "devices" ADD "diagnosticsReportedAt" TIMESTAMP
+ALTER TABLE "devices" ADD CONSTRAINT "CHK_devices_diagnostics_battery_level" CHECK ("diagnosticsBatteryLevel" BETWEEN 0 AND 100)
+```
+
+No other table, column or index changes and nothing is dropped. Existing rows
+keep their data and get `null` in the five columns (so `diagnostics: null`).
+Adding nullable columns without a default does not rewrite the table; the check
+is validated once against the existing rows, which are all `null`. Later starts
+run nothing. `diagnosticsReportedAt` is `timestamp` without time zone, like
+every other date of the schema.
 
 ## GET /devices/:id
 
@@ -540,8 +931,10 @@ Request:
 | `appVersion` | string | no | 1–50 |
 | `isActive` | boolean | no | — |
 
-`id`, `publicId`, `createdAt` and `updatedAt` are server-controlled and are
-rejected by the validation pipe.
+`id`, `publicId`, `isOnline`, `lastConnectedAt`, `lastDisconnectedAt`,
+`diagnostics` (and any `diagnostics*` column name), `createdAt` and `updatedAt`
+are server-controlled and are rejected by the validation pipe. Diagnostics are
+written only by the device, through `POST /device/diagnostics`.
 
 Response 200:
 The updated device, same shape as `GET /devices/:id`.
@@ -553,17 +946,37 @@ Errors:
 401 — Not authenticated.
 403 — Authenticated without role admin/tecnico.
 404 — Device not found.
+500 — The database failed. Nothing was applied: the device keeps its previous
+      state, no session was closed and no connection was cut. Retrying is safe.
 ```
 
 Notes:
-Setting `isActive: false` immediately **force-closes every open Socket.IO
-connection** of that device, so it also becomes `isOnline: false`. Authorization
-is not left to expire with the Device JWT. If the device was online, the
-technicians receive one `device:presence-updated` — see
-[REALTIME.md](REALTIME.md).
+Setting `isActive: false` is a **revocation** of the device. When the request
+answers `200` the revocation is complete:
 
-A deactivated device also stops passing `@DeviceAuth()`, so all its REST calls
-start failing with `401`.
+1. In ONE transaction the device row is updated and every live remote session
+   of the device (`CONNECTING` or `ACTIVE`) is closed with
+   `endedBy: "SYSTEM"`; its support request becomes `COMPLETED`. Either all of
+   that commits or nothing does. Historical `CLOSED` sessions are not touched.
+2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted
+   to both sides of each closed session, and then every open Socket.IO
+   connection of the device is **force-closed**, so it also becomes
+   `isOnline: false`. If the device was online, the technicians receive one
+   `device:presence-updated` and its `lastDisconnectedAt` is recorded (already
+   present in this response).
+3. From that moment no handshake, `remote-session:join` or `webrtc:*` message
+   of the device succeeds, including ones that were already in flight when the
+   request arrived. See "Revocation" in [REALTIME.md](REALTIME.md).
+
+Authorization is not left to expire with the Device JWT. A deactivated device
+also stops passing `@DeviceAuth()`, so all its REST calls start failing with
+`401`. Its credential is **not** revoked: setting `isActive: true` again lets
+the same `deviceSecret` log in, but nothing of the previous sessions comes back.
+
+Repeating `isActive: false` on an inactive device is harmless: no session is
+closed and nothing is emitted. A body without `isActive: false` (renaming the
+device, for example) does not revoke anything, unless the device was already
+inactive, in which case it is handled as above with nothing left to close.
 
 ## POST /devices/:id/enrollment
 
@@ -690,9 +1103,21 @@ backend keeps only a hash of it and never returns it again.
 wrong code, expired code and already-used code all answer identically, so
 guessing cannot be used to probe the system.
 
-A successful activation revokes the previous credential of that device and
-**force-closes its open Socket.IO connections**; the tablet reconnects with the
-new credential.
+A successful activation on a device that already had a credential is a
+**re-enrollment**, and therefore a revocation of the previous credential:
+
+* in the same transaction that revokes it and issues the new one, every live
+  remote session of the device is closed with `endedBy: "SYSTEM"` (the user
+  authorized it from the previous installation) and its support request becomes
+  `COMPLETED`;
+* after the commit, `remote-session:closed` is emitted to both sides and every
+  open Socket.IO connection of the device is **force-closed**;
+* handshakes and signaling messages that were in flight with the previous
+  credential are refused (`DEVICE_AUTH_UNAUTHORIZED` / `UNAUTHORIZED`), and that
+  credential no longer logs in (`401 DEVICE_CREDENTIAL_REJECTED`).
+
+The tablet reconnects with the Device JWT obtained from the new
+`deviceSecret`. Credentials of other devices are never affected.
 
 ---
 
@@ -859,6 +1284,228 @@ Notes:
 Unlike `GET /auth/check-status`, this endpoint does **not** renew the token.
 There is no `token` field in the response. Renewal is done through
 `POST /device-auth/login`.
+
+---
+
+# Device diagnostics — Device
+
+Mounted under `/device/diagnostics` and protected with `@DeviceAuth()`. The
+device and the credential always come from the Device JWT; the body accepts no
+identifier.
+
+## POST /device/diagnostics
+
+```text
+CLIENT: remote_control_device
+```
+
+Authentication:
+Device JWT. A User JWT (technician or admin) is rejected with `401`.
+
+Description:
+The tablet publishes its basic diagnostics: installed app version and build,
+battery level and charging state. The backend keeps only the **last known value
+of each field** for the authenticated device, stamps the time it received the
+publication, and shows it to technicians in the `diagnostics` object of
+`GET /devices` and `GET /devices/:id` (see [Device diagnostics](#device-diagnostics)).
+There is no history.
+
+It is informative only. It authorizes nothing, does not change presence
+(`isOnline`, `lastConnectedAt`, `lastDisconnectedAt`), remote sessions or support
+requests, and emits no Socket.IO event.
+
+Request:
+
+```json
+{
+  "appVersion": "1.4.0",
+  "appBuildNumber": "42",
+  "batteryLevel": 78,
+  "isCharging": true
+}
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `appVersion` | string or `null` | no | 1–64 characters of one-line printable text: no control or format characters (Unicode `\p{C}`, which includes bidi overrides and zero-width characters), no line separators, no leading or trailing whitespace. SemVer is **not** required: `1.4`, `1.4.0-beta.2+7` and `2026.12 beta` are valid. |
+| `appBuildNumber` | string or `null` | no | 1–32 characters from `0-9 A-Z a-z . _ + -`. A **string**: a JSON number (`42`) is rejected. |
+| `batteryLevel` | integer or `null` | no | 0–100. `78.5`, `"78"`, `-1` and `101` are rejected. |
+| `isCharging` | boolean or `null` | no | JSON `true` / `false` only. `"true"`, `1` and `0` are rejected. |
+
+Every field is a *reading*:
+
+```text
+absent        no reading in this publication: the stored value is kept
+null          same as absent: the stored value is kept. null NEVER clears a value
+a value       replaces the stored value of that field
+```
+
+At least one field must carry a value: `{}`, or a body whose fields are all
+`null`, answers `400`.
+
+There is no implicit conversion: the strings `"78"` and `"true"` are not a
+battery level or a boolean. Any property that is not in the table makes the
+whole request fail with `400` — including `deviceId`, `publicId`,
+`credentialId`, `deviceSecret`, `token` or a client timestamp such as
+`reportedAt`. A body that is not a JSON object is also `400`.
+
+With Flutter on Android, `package_info_plus` gives `version` (the
+`versionName`, e.g. `"1.4.0"`) for `appVersion` and `buildNumber` (the
+`versionCode` as a decimal string, e.g. `"42"`) for `appBuildNumber`. Send
+`buildNumber` as the string it already is: the backend stores it as text and
+never compares it numerically.
+
+Response 200 — stored:
+
+```json
+{
+  "applied": true,
+  "diagnostics": {
+    "appVersion": "1.4.0",
+    "appBuildNumber": "42",
+    "batteryLevel": 78,
+    "isCharging": true,
+    "reportedAt": "2026-12-11T13:45:00.000Z"
+  }
+}
+```
+
+`diagnostics` is what is stored after this publication, the same object the
+technicians read. A field the device never reported is `null`.
+
+Response 200 — superseded:
+
+```json
+{
+  "applied": false,
+  "diagnostics": {
+    "appVersion": "1.4.0",
+    "appBuildNumber": "42",
+    "batteryLevel": 77,
+    "isCharging": true,
+    "reportedAt": "2026-12-11T13:45:00.120Z"
+  }
+}
+```
+
+`applied: false` means **nothing of this publication was stored**, because the
+backend had already stored a publication it received **later** (see Ordering
+below); `diagnostics` is that newer stored state. It is not an error and must
+not be retried.
+
+Errors:
+
+```text
+400 — A field failed validation, an unknown property was sent, or no field
+      carries a value.
+401 — Device JWT missing, invalid, expired or of the wrong type; a User JWT;
+      device deactivated; credential revoked by a re-enrollment. Also when the
+      deactivation or re-enrollment was confirmed while this request was
+      waiting to write: nothing was stored.
+429 — code DEVICE_DIAGNOSTICS_RATE_LIMITED: too many publications from this
+      device. Nothing was stored.
+500 — The backend could not confirm the write (PostgreSQL unavailable or
+      failing, also while checking the token). Treat it as not stored;
+      publishing again is safe.
+```
+
+Only a `200` was processed, and only `applied: true` stored something.
+
+The `401` carries no `code` and is handled like on every other Device JWT route:
+renew the token through `POST /device-auth/login`, the only endpoint that can
+confirm the permanent credential is refused (`DEVICE_CREDENTIAL_REJECTED`).
+
+`429` body:
+
+```json
+{
+  "statusCode": 429,
+  "code": "DEVICE_DIAGNOSTICS_RATE_LIMITED",
+  "message": "Too many diagnostics reports",
+  "error": "Too Many Requests",
+  "retryAfterSeconds": 6
+}
+```
+
+`retryAfterSeconds` (integer, at least `1`) is when the next publication would be
+accepted. There is no `Retry-After` header.
+
+Notes:
+
+Identity. The device that is updated is the one of the Device JWT (`sub`), and
+the write is authorized by the credential of that token. Nothing in the URL or
+the body can point at another device.
+
+`reportedAt`:
+
+* is taken from the **backend's clock** when it starts processing the
+  authenticated request. The tablet's clock is never used, and the body cannot
+  carry a time;
+* means *the last time the backend received and accepted a diagnostics
+  publication of this device*;
+* does not mean the device is connected now, and is never used to authorize a
+  session or anything else;
+* moves on every accepted publication, even when every value is identical to
+  the stored one (repeating a publication is safe).
+
+Ordering and concurrency:
+
+* Publications of the same device are serialized on its database row. The order
+  that counts is the **reception time**: a publication is stored only if the
+  stored `reportedAt` is not later than its own reception time.
+* A request received earlier that reaches the database later (it waited for the
+  row, the network delayed it, the client retried) is discarded **whole** with
+  `applied: false`: none of its fields are stored, not even the ones the newer
+  publication did not carry. The next publication brings them.
+* Two publications received in the same millisecond cannot be ordered; the one
+  that writes last wins.
+
+Revocation. The write re-checks the authorization when it writes, not only when
+the request starts: inside its transaction it locks the device row
+(`SELECT ... FOR NO KEY UPDATE`, the lock that deactivation and re-enrollment
+take first) and then re-reads that the device is active and that the token's
+credential is still the current one.
+
+* A deactivation (`PATCH /devices/:id` with `isActive: false`) or a
+  re-enrollment (`POST /device-enrollment/activate`) that committed before the
+  publication got the row: `401`, nothing stored.
+* A publication that got the row first is stored, and the revocation waits for
+  it: it happened before the revocation completed.
+* Once the revocation has answered `200`, no publication made with the
+  deactivated device or the revoked credential stores anything.
+* Revocation does not erase the stored diagnostics.
+
+Expected frequency (contract for `remote_control_device`):
+
+* publish after every successful `POST /device-auth/login`, and when a relevant
+  value changes (battery level, charging state, app version after an update),
+  with a client-side limit;
+* do not publish on a timer, on Socket.IO heartbeats, per video frame or per
+  remote-control command;
+* the backend never asks for a publication: there is no event for it.
+
+Server-side limit, per device: 10 publications in a burst, then one every 6 s.
+It lives in the memory of the backend instance (a restart resets it). A device
+following the rules above never reaches it; the first publication after a
+reconnection is rejected only if that same device already sent more than 10 in
+the last minute. On `429`, keep the latest reading and publish it after
+`retryAfterSeconds` or with the next relevant change.
+
+Failures. If PostgreSQL fails, the transaction is rolled back and the answer is
+`500`. The error is logged without the driver's message, the query or its
+parameters. The device's sockets, presence and remote sessions are not affected:
+diagnostics are secondary information.
+
+Limitations:
+
+* only the last value of each field is kept; there is no history;
+* Android version, manufacturer and model are not part of it: they are reported
+  at activation (`POST /device-enrollment/activate`) and shown in the
+  top-level fields of the device;
+* the rate limit, like presence, assumes a single backend instance;
+* the order relies on the backend clock: if the server clock were moved
+  backwards, publications would be answered `applied: false` until the clock
+  passes the stored `reportedAt` again.
 
 ---
 
@@ -1431,6 +2078,10 @@ Mounted under `/remote-sessions` and protected as a whole with
 Every endpoint in this group is additionally **ownership-scoped**: the session or
 request must belong to the authenticated technician. `admin` is not exempt.
 
+Single exception: `GET /remote-sessions/history`, a read-only listing, where an
+`admin` sees the sessions of every technician (a `tecnico` still sees only their
+own).
+
 ## POST /remote-sessions
 
 ```text
@@ -1488,14 +2139,16 @@ Errors:
 
 ```text
 400 — Validation failed (missing/invalid supportRequestId, or an extra field).
-401 — Not authenticated.
+401 — Not authenticated; or the technician was deactivated (or its token
+      superseded) while this request was being processed. Nothing is created.
 403 — Authenticated without role admin/tecnico.
 404 — The support request does not exist, or it is not assigned to the
       authenticated technician.
 409 — The request was not accepted by the device; OR the authenticated
       technician already has a live remote session; OR the device is offline;
-      OR the device already has a live remote session; OR the request already
-      originated a remote session.
+      OR the device is not active (deactivated while this request was being
+      processed); OR the device already has a live remote session; OR the
+      request already originated a remote session.
 ```
 
 Notes:
@@ -1515,6 +2168,18 @@ One live session per technician, one live session per device and one session per
 support request are all enforced by unique indexes in PostgreSQL, not only by a
 check in the application, so two simultaneous requests cannot both win: one gets
 `201` and the other `409`.
+
+The creation and a deactivation or re-enrollment of the same device are
+serialized on the device row: if the revocation commits first the creation
+answers `409`; if the creation commits first, the revocation closes the new
+session right after with `endedBy: "SYSTEM"`. A live session never survives on
+a revoked device.
+
+The creation and the deactivation of the technician (`PATCH /auth/users/:id`)
+are serialized the same way on the technician's user row: if the deactivation
+commits first the creation answers `401`; if the creation commits first, the
+deactivation closes the new session with `endedBy: "SYSTEM"`. A live session
+never survives on a deactivated technician.
 
 On success the backend emits `remote-session:created` to the device over
 Socket.IO, after the transaction commits. Delivery is best-effort; the tablet can
@@ -1590,7 +2255,8 @@ Having no live session is normal, not an error: it answers `200` with
 `remoteSession: null`, never `404`.
 
 "Live" means `status` is `CONNECTING` or `ACTIVE`. A `CLOSED` session is never
-returned here; read a closed one by id with `GET /remote-sessions/:id`.
+returned here; read a closed one by id with `GET /remote-sessions/:id`, or list
+them with `GET /remote-sessions/history`.
 
 A session can stop being live without anyone pressing "end": the backend closes
 it with `endedBy: "SYSTEM"` when the technician or the device stays away from it
@@ -1614,6 +2280,195 @@ answer is that one session, or `null`.
 
 The literal path segment `current` is routed before `:id`, so it is never parsed
 as a session UUID.
+
+## GET /remote-sessions/history
+
+```text
+CLIENT: remote_control_web
+```
+
+Authentication:
+User JWT — roles: `admin`, `tecnico`.
+
+Description:
+History of remote assistances, filtered, sorted and paginated by PostgreSQL. By
+default it lists `CLOSED` sessions, most recent first.
+
+Scope (decided by the backend from the token, never from the query):
+
+```text
+tecnico   only the sessions whose technician is the authenticated user.
+admin     the sessions of every technician; `technicianId` narrows it to one.
+```
+
+A user holding both roles gets the `admin` scope.
+
+Query params (all optional):
+
+| Param | Type | Default | Constraints |
+|---|---|---|---|
+| `page` | integer | `1` | 1–10000 |
+| `limit` | integer | `20` | 1–100 |
+| `status` | string | `CLOSED` | `RemoteSessionStatus`: `CONNECTING`, `ACTIVE` or `CLOSED` |
+| `deviceId` | string | — | UUID of the device (internal `id`, **not** `publicId`) |
+| `technicianId` | string | — | UUID. `admin`: any technician. `tecnico`: only their own id — any other value is `403` |
+| `dateFrom` | string | — | RFC 3339 date-time **with offset**; inclusive lower bound on `createdAt` |
+| `dateTo` | string | — | RFC 3339 date-time **with offset**; exclusive upper bound on `createdAt`; must be later than `dateFrom` |
+
+Examples:
+
+```text
+GET /remote-sessions/history
+GET /remote-sessions/history?page=2&limit=50
+GET /remote-sessions/history?deviceId=550e8400-e29b-41d4-a716-446655440000
+GET /remote-sessions/history?technicianId=7c9e6679-7425-40de-944b-e07fc1f90ae7&dateFrom=2026-12-01T00:00:00-03:00&dateTo=2026-12-08T00:00:00-03:00
+GET /remote-sessions/history?status=ACTIVE
+```
+
+Response 200:
+
+```json
+{
+  "items": [
+    {
+      "id": "3d1b9e64-9a0f-4c88-9d0a-6f2a5c7e8b10",
+      "supportRequestId": "8f14e45f-ceea-4d3c-b4e2-2f4b3c9a1d77",
+      "status": "CLOSED",
+      "createdAt": "2026-03-11T09:33:41.000Z",
+      "connectedAt": "2026-03-11T09:33:58.000Z",
+      "endedAt": "2026-03-11T09:51:12.000Z",
+      "endedBy": "TECHNICIAN",
+      "activeDurationSeconds": 1034,
+      "device": {
+        "id": "550e8400-e29b-41d4-a716-446655440000",
+        "publicId": "384-729-142",
+        "name": "Tablet Tolva 01"
+      },
+      "technician": {
+        "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+        "name": "Ana Torres"
+      }
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1,
+  "totalPages": 1
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `items` | The sessions of this page, possibly empty. |
+| `page`, `limit` | The page and page size applied (the requested ones, or the defaults). |
+| `total` | Sessions matching the filters across all pages. |
+| `totalPages` | `ceil(total / limit)`; `0` when `total` is `0`. |
+| `items[].supportRequestId` | The support request that authorized the session. Always present. |
+| `items[].createdAt` | When the technician started the assistance (the session was created, `CONNECTING`). |
+| `items[].connectedAt` | When the remote connection was established (`ACTIVE`). `null` if it never got there. |
+| `items[].endedAt` | When the session closed. `null` while it is live. |
+| `items[].endedBy` | Who closed it: `TECHNICIAN`, `DEVICE` or `SYSTEM`. `null` while it is live. |
+| `items[].activeDurationSeconds` | Effective remote-control time, see below. |
+| `items[].device` | `id`, `publicId`, `name` (nullable). No presence: `isOnline` is not part of the history. |
+| `items[].technician` | `id` and `name` only. |
+
+Each history item is **not** the same object as `GET /remote-sessions/:id`: it
+has `activeDurationSeconds` and its `device` has no `isOnline`.
+
+Duration:
+`activeDurationSeconds` is `endedAt - connectedAt` in whole seconds (truncated):
+the time the remote connection was established, **excluding** the time spent in
+`CONNECTING`. It is `null` when there is no real interval to measure:
+
+```text
+CLOSED, connectedAt set      -> endedAt - connectedAt (0 or more)
+CLOSED, connectedAt null     -> null  (closed before ever being ACTIVE: no control time)
+CONNECTING / ACTIVE          -> null  (still live; no end yet)
+```
+
+Clients that need the total time including `CONNECTING` can compute
+`endedAt - createdAt` themselves; the backend does not present it as control
+time.
+
+`endedBy` is the only closing information stored. The backend does not record a
+finer reason (for example which of the `SYSTEM` causes — TTL, absence, restart
+recovery or revocation — applied), so the history cannot show one.
+
+Errors:
+
+```text
+400 — Invalid query: page or limit not an integer or out of range; status not
+      in the enum; deviceId/technicianId not a UUID; a date without an explicit
+      offset, not a real calendar date, or not a date at all; dateTo not later
+      than dateFrom; a repeated or undocumented query parameter.
+401 — Not authenticated (missing, invalid, expired or superseded User JWT; a
+      Device JWT is never accepted here).
+403 — Authenticated without role admin/tecnico (no `code` field); OR a
+      `tecnico` without `admin` asked for another technician's `technicianId`
+      (`code: "REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN"`).
+```
+
+Notes:
+Default status is `CLOSED`. Live sessions (`CONNECTING`, `ACTIVE`) are only
+returned when `status` asks for them explicitly, and one request always returns a
+single status: closed history and live sessions are never mixed in one page. To
+recover the technician's own live session, `GET /remote-sessions/current` remains
+the endpoint to use.
+
+Order: `createdAt` descending, then `id` descending. The second key makes the
+order total: sessions with the same `createdAt` keep the same relative order on
+every request, so paging through them never repeats or skips one (as long as no
+session is added or removed between two requests; see below). The client cannot
+change the order.
+
+Date range: both bounds apply to `createdAt`, the only timestamp every session
+has. The range is half-open, `dateFrom <= createdAt < dateTo`, so consecutive
+ranges (`[day 1, day 2)`, `[day 2, day 3)`) never count a session twice. Dates
+must carry an offset (`Z` or `±hh:mm`): `2026-12-01` or `2026-12-01T00:00:00`
+are rejected with `400` because the backend cannot know which time zone the
+client meant.
+
+Filters combine with AND. `deviceId` never widens a technician's scope: a
+`tecnico` filtering by a device that only other technicians attended gets an
+empty page (`200`, `total: 0`), not an error that would confirm anything about
+that device. The `403` for another `technicianId` is answered the same whether
+or not that technician exists.
+
+Pagination is offset-based. A page beyond the last one is not an error: `200`
+with `items: []` and the real `total`/`totalPages`. `page` and `total` of one
+response always come from the same database snapshot (the two queries run in a
+single `REPEATABLE READ` transaction that only reads), so a session closed while the
+request runs cannot make `total` disagree with `items`. Between two requests,
+however, sessions can be created or closed: a session that closes while the
+client pages through `status=CLOSED` appears at its `createdAt` position and can
+shift later pages by one. Clients that need a frozen listing should pin
+`dateTo` to the moment they started.
+
+Sensitive data: the response contains no tokens, credentials, password hashes,
+emails, roles or `tokenVersion`; the query only reads the technician's `id` and
+`fullName` and the device's `id`, `publicId` and `name`.
+
+The literal path segment `history` is routed before `:id`, so it is never parsed
+as a session UUID.
+
+Performance:
+Filtering, sorting and pagination run in PostgreSQL; device and technician come
+from the same query (joins, no per-row reads). Three composite indexes serve it:
+
+```text
+IDX_remote_sessions_technician_history   (technicianId, createdAt, id)
+IDX_remote_sessions_device_history       (deviceId, createdAt, id)
+IDX_remote_sessions_status_history       (status, createdAt, id)
+```
+
+PostgreSQL walks the matching index backwards and stops when the page is full,
+without sorting. Measured on an isolated PostgreSQL with 200 000 closed sessions
+(50 technicians, 500 devices), whole request (page + `total`) inside the
+backend: about 2–8 ms filtered by technician or device, about 33 ms for an
+`admin` with no filter. Two costs grow with the data and are accepted limits of
+this version: `total` is an exact `COUNT(*)` (most of those 33 ms: the unfiltered
+count reads every closed session), and a deep page has to skip every row before
+it (`page=1000&limit=100` took about 60 ms; `page` is capped at 10 000).
 
 ## GET /remote-sessions/:id
 
@@ -1860,8 +2715,12 @@ TECHNICIAN  Closed through POST /remote-sessions/:id/close
 DEVICE      Closed through POST /device/remote-sessions/:id/close
 SYSTEM      Closed automatically by the backend: a CONNECTING session reached
             its TTL, an ACTIVE session lost a side for longer than the grace
-            period, or nobody recovered it after a backend restart. No client
-            can request it. See the automatic close in REALTIME.md.
+            period, nobody recovered it after a backend restart, or one of its
+            participants lost its authorization (device deactivated or
+            re-enrolled, technician deactivated through PATCH /auth/users/:id,
+            technician found inactive or without a technician role). No client
+            can request it. See the automatic close and "Revocation" in
+            REALTIME.md.
 ```
 
 ### ValidRoles
@@ -1904,6 +2763,17 @@ user
              renew it with step 4
           -> connect_error data.code DEVICE_AUTH_UNAVAILABLE: token not
              checked, retry with the same token (see REALTIME.md)
+```
+
+After step 4, and whenever a relevant value changes, the tablet publishes its
+diagnostics:
+
+```text
+7. POST   /device/diagnostics             (Device JWT)
+          body: appVersion, appBuildNumber, batteryLevel, isCharging
+          (all optional, at least one with a value)
+          -> applied + the stored diagnostics, shown to technicians in
+             GET /devices
 ```
 
 Re-enrollment repeats steps 2–4: it revokes the previous credential, invalidates

@@ -97,6 +97,28 @@ restarting the shared backend.
 The tablet needs a build whose `BACKEND_BASE_URL` points at the forwarded relay
 port.
 
+### Diagnostics (Prompt 48)
+
+Every `POST /device/diagnostics` is logged as `ev: "diagnostics"` with the
+readings it carried (the four contract fields, nothing secret; any other key is
+listed by name in `extraKeys`), the status, and `applied` or `code` /
+`retryAfterSeconds`. `failNextDiagnostics: n` answers the next *n* with
+`failDiagnosticsStatus` (503 unless set) without reaching the backend.
+
+`test/integration/diagnostics_isolated_test.dart` drives the production graph
+through this relay against a real backend on a disposable PostgreSQL:
+
+```bash
+DIAGNOSTICS_HARNESS=1 DIAGNOSTICS_ADMIN_EMAIL=... DIAGNOSTICS_ADMIN_PASSWORD=... \
+DIAGNOSTICS_RELAY=http://127.0.0.1:3010 DIAGNOSTICS_CTL=http://127.0.0.1:3011 \
+DIAGNOSTICS_BACKEND=http://127.0.0.1:3200 DIAGNOSTICS_JWT_TTL_S=45 \
+flutter test test/integration/diagnostics_isolated_test.dart
+```
+
+The backend must run with `DEVICE_JWT_EXPIRES_IN` equal to
+`DIAGNOSTICS_JWT_TTL_S`. The test creates, enrolls and finally deactivates a
+device of its own: run it only against a disposable backend.
+
 ## Heartbeat watchdog (Prompt 42)
 
 `half_open_relay.js` is a plain TCP relay with no dependencies. While a
