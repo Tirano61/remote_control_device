@@ -32,9 +32,14 @@ class FakeDeviceDiagnosticsRepository implements DeviceDiagnosticsRepository {
   int inFlight = 0;
   int maxInFlight = 0;
 
+  /// Called as each publication starts: lets a test record what else had
+  /// happened by then.
+  void Function()? onPublish;
+
   @override
   Future<DiagnosticsPublication> publish(DeviceDiagnostics diagnostics) async {
     published.add(diagnostics);
+    onPublish?.call();
     inFlight++;
     if (inFlight > maxInFlight) maxInFlight = inFlight;
     try {

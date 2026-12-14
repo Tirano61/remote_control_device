@@ -1,8 +1,12 @@
+import 'dart:developer' as developer;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:remote_control_device/app/app_dependencies.dart';
 import 'package:remote_control_device/app/device_gate.dart';
 import 'package:remote_control_device/app/device_realtime_coordinator.dart';
+import 'package:remote_control_device/app/diagnostics_coordinator.dart';
 import 'package:remote_control_device/app/remote_session_coordinator.dart';
 import 'package:remote_control_device/app/signaling_coordinator.dart';
 import 'package:remote_control_device/app/support_coordinator.dart';
@@ -11,6 +15,7 @@ import 'package:remote_control_device/core/async/android_elapsed_realtime_clock.
 import 'package:remote_control_device/features/device/domain/realtime/heartbeat_watchdog.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/realtime/device_realtime_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/session/device_session_bloc.dart';
+import 'package:remote_control_device/features/diagnostics/domain/diagnostics_reporter.dart';
 import 'package:remote_control_device/features/remote_control/presentation/bloc/remote_control_accessibility/remote_control_accessibility_bloc.dart';
 import 'package:remote_control_device/features/remote_session/presentation/bloc/remote_session/remote_session_bloc.dart';
 import 'package:remote_control_device/features/signaling/presentation/bloc/signaling/signaling_bloc.dart';
@@ -52,6 +57,7 @@ class _RemoteControlAppState extends State<RemoteControlApp>
   late final RemoteSessionCoordinator _remoteSessionCoordinator;
   late final SignalingCoordinator _signalingCoordinator;
   late final WebRtcCoordinator _webRtcCoordinator;
+  late final DiagnosticsCoordinator _diagnosticsCoordinator;
 
   @override
   void initState() {
@@ -155,8 +161,24 @@ class _RemoteControlAppState extends State<RemoteControlApp>
       remoteSessionBloc: _remoteSessionBloc,
       webRtcBloc: _webRtcBloc,
     )..start();
+    // Secondary, and kept apart: it reads the session, the socket and the
+    // logins, and is read by nothing. See `DiagnosticsCoordinator`.
+    _diagnosticsCoordinator = DiagnosticsCoordinator(
+      sessionBloc: _sessionBloc,
+      realtimeBloc: _realtimeBloc,
+      loginEvents: dependencies.loginEvents,
+      reporter: DiagnosticsReporter(
+        publish: dependencies.publishDeviceDiagnostics,
+        batteryMonitor: dependencies.batteryMonitor,
+        log: _logDiagnostics,
+      ),
+    )..start();
 
     _sessionBloc.add(const DeviceSessionStarted());
+  }
+
+  static void _logDiagnostics(String message) {
+    if (kDebugMode) developer.log(message, name: 'diagnostics');
   }
 
   /// Back in the foreground the tablet may have slept, and the watchdog's
@@ -170,6 +192,9 @@ class _RemoteControlAppState extends State<RemoteControlApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    // First: no publication starts, and none that lands does anything, once
+    // the blocs it reads begin to close.
+    _diagnosticsCoordinator.dispose();
     _webRtcCoordinator.dispose();
     _signalingCoordinator.dispose();
     _remoteSessionCoordinator.dispose();
@@ -188,6 +213,7 @@ class _RemoteControlAppState extends State<RemoteControlApp>
     _supportBloc.close();
     _sessionBloc.close();
     widget.dependencies.credentialRevocation.dispose();
+    widget.dependencies.loginEvents.dispose();
     super.dispose();
   }
 
