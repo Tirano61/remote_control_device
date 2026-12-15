@@ -82,6 +82,9 @@ backend itself sends:
 | `closeDevices: true` | closes every open `/devices` WebSocket gracefully; behind a dev tunnel the tablet notices in seconds instead of after the ping timeout |
 | `blockDevicesMs: ms` | `closeDevices`, then every WebSocket upgrade is answered `503` for *ms* while HTTP keeps passing: socket down, REST up |
 | `failCurrentMs: ms` | `GET /device/remote-sessions/current` is answered `503` for *ms* without reaching the backend; everything else passes |
+| `holdIceRequestMs: ms` | the next `GET /device/remote-sessions/:id/ice-config` is held *ms* before the backend sees it (Prompt 49) |
+| `holdIceMs: ms` | the next one is served at once and its answer held *ms*: credentials issued before what happens meanwhile, delivered after it |
+| `failNextIce: n` | the next *n* are answered with `failIceStatus` (503 unless set) without reaching the backend |
 | `holdCurrentMs: ms` | the next `GET /device/remote-sessions/current` is served by the backend at once and its answer held *ms* before it reaches the tablet, so it arrives after the reads made behind it (D1, Prompt 41). Keep it under the client's 15 s receive timeout |
 
 Every `GET /device/remote-sessions/current` is logged as `current-in` and
@@ -169,3 +172,49 @@ NETWORK_HARNESS=1 flutter test test/integration/network_restore_reconnect_isolat
 `fault_relay.js` gained `failNextCurrent: n`: the next *n* `GET
 /device/remote-sessions/current` are answered 503 whenever they come, so "the
 read the reconnection makes fails" can be armed before the reconnection.
+
+## ICE configuration (Prompt 49)
+
+An isolated backend (`git archive` of its `main`, its own `npm ci` and
+`nest build`), a disposable PostgreSQL and a disposable **coturn**. The shared
+backend is not involved, and no server is exposed to the internet.
+
+| File | What |
+|---|---|
+| `ice_lab.js` | restarts the isolated backend with another ICE configuration between scenarios, and checks credentials with coturn's own client |
+| `turn_forward.js` | carries UDP and TCP from the LAN address of this machine to a coturn only this machine sees (a WSL distro), for a tablet |
+| `ice_technician.js`, `.html` | a technician in a headless Chrome of its own that does use its `ice-config`, and can drop the tablet's candidates that are not `relay` |
+| `fault_relay.js` | logs every ice-config answer as counts, transports and validity, and gained the three faults above |
+
+`LAB_ENV` is a JSON file outside the repository with `DATABASE_URL`,
+`JWT_SECRET_KEY`, `DEVICE_JWT_SECRET`, `TURN_AUTH_SECRET` (random, 64 hex digits
+each), and `ADMIN_EMAIL` / `ADMIN_PASSWORD` / `TECH_EMAIL` / `TECH_PASSWORD`. The
+admin is created once with the backend's `npm run bootstrap:admin`.
+
+coturn, in a WSL distro imported from an Alpine minirootfs and unregistered at
+the end (`wsl --import`, `apk add coturn`, `wsl --unregister`):
+
+```text
+listening-ip, relay-ip   the distro's address
+use-auth-secret          static-auth-secret=<TURN_AUTH_SECRET>
+realm=…, fingerprint, no-tls, no-dtls, no-multicast-peers, user-quota=40
+```
+
+```bash
+BACKEND_DIR=<copy> LAB_ENV=<file> TURN_HOST=<distro address> \
+  TURN_CLIENT='["wsl.exe","-d","<distro>","--","turnutils_uclient"]' \
+  node tool/realtime_harness/ice_lab.js
+NODE_PATH=<scratch>/node_modules UPSTREAM=http://127.0.0.1:3200 \
+  node tool/realtime_harness/fault_relay.js
+ICE_HARNESS=1 ICE_LAB_ENV=<file> [ICE_REAL_EXPIRY=1] \
+  flutter test test/integration/ice_configuration_isolated_test.dart
+```
+
+`ICE_REAL_EXPIRY` adds the scenario that waits for a 300 s credential to expire:
+the shortest the backend issues.
+
+For a tablet on the same network, a second lab and relay on other ports
+(`BACKEND_PORT`, `LAB_PORT`; `RELAY_HOST=<LAN address>`), `TURN_URL_HOST=<LAN
+address>` so that the URLs name this machine, and `turn_forward.js` with
+`BIND_HOST=<LAN address>`. A second database too: two backends on one would
+close each other's sessions as abandoned.

@@ -90,7 +90,7 @@ REST view of it, never an id from a payload.
 
 ## Replacing the peer
 
-In this order, and steps 1–4 synchronously, before anything is awaited:
+In this order, and steps 1–5 synchronously, before anything is awaited:
 
 ```text
 1. generation++        everything the old peer still reports — state, ICE,
@@ -100,16 +100,25 @@ In this order, and steps 1–4 synchronously, before anything is awaited:
                        on Android cannot be recalled and its ack is dropped
 3. remote ICE queue    emptied: what was waiting belonged to the old offer
 4. state Preparing     the offer, its SDP and its origin are recorded
-5. close               old data channel, then old peer connection (awaited)
-6. create              the new peer connection
-7. negotiate           setRemoteDescription → queued ICE → screen → answer
-8. control             only on the new channel, only when it is open, the
+5. ice-config          the request for the new peer's ICE servers leaves
+6. close               old data channel, then old peer connection (awaited)
+7. create              once the servers arrived and the offer may still be
+                       answered: the new peer connection, built with them
+8. negotiate           setRemoteDescription → queued ICE → screen → answer
+9. control             only on the new channel, only when it is open, the
                        session ACTIVE and authority confirmed, checked per command
 ```
 
 There is never more than one peer: `_peer` is cleared and the old one closed
 before the factory is asked for a new one. Authorization is not carried over
 from the old peer; it is re-evaluated for every command on the new channel.
+
+Step 5 is Prompt 49. Every recovery gets its own servers and TURN credentials,
+so one that comes an hour into the assistance does not depend on those of the
+first connection. If they cannot be obtained in 8 s the offer is left unanswered
+— the old peer is already gone, the capture waits in its orphan window — and the
+web offers again. If the authority stops being confirmed during the request, no
+peer is built. See [ICE_TURN_INTEGRATION.md](../ICE_TURN_INTEGRATION.md).
 
 Remote candidates the web trickles right after its offer arrive while the old
 peer is still being closed and the new one built. They are queued for the new
@@ -152,7 +161,9 @@ still awaiting a send cannot keep the new one from draining.
 | two recovery offers in a row | the second supersedes the first before it is answered; the first's connection is now stale |
 | old peer reports FAILED after the new one exists | dropped by generation |
 | old ICE / old data channel / old control frames | dropped or closed by generation |
-| authority confirmed → suspended during the recovery | the negotiation completes (the old peer is already gone, and a suspended peer is kept under the grace rules); no command runs until confirmed and ACTIVE again |
+| authority confirmed → suspended while the ICE servers are asked for | no peer is built, the offer goes unanswered |
+| a second recovery offer while the first waits for its ICE servers | both share the request; only the second builds a peer |
+| authority confirmed → suspended later in the recovery | the negotiation completes (the old peer is already gone, and a suspended peer is kept under the grace rules); no command runs until confirmed and ACTIVE again |
 | capture permission granted late | goes to the current negotiation; to none if the session ended meanwhile |
 
 Revocation always wins: every revocation path bumps the generation or makes the

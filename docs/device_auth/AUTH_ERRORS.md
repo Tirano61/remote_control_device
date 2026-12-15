@@ -136,6 +136,11 @@ is sent without a Device JWT or after the token epoch it started under moved —
 so diagnostics never start a login on a device that is not authorised. See
 [docs/diagnostics/DIAGNOSTICS.md](../diagnostics/DIAGNOSTICS.md).
 
+`GET /device/remote-sessions/:id/ice-config` (Prompt 49) is another one, with the
+same rule: if the authorisation it started under is withdrawn, nothing more is
+sent and TURN credentials that arrive are thrown away. See
+[docs/ICE_TURN_INTEGRATION.md](../ICE_TURN_INTEGRATION.md).
+
 Only a renewal answered `401 DEVICE_CREDENTIAL_REJECTED` reaches
 `DeviceCredentialRevocation`. A report supersedes an attempt in flight, so a
 late login answer cannot put a refused device back in `Ready`.

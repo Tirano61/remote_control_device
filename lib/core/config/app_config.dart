@@ -61,23 +61,25 @@ class AppConfig {
   /// URL (`<baseUrl>/device-auth/login`).
   final String backendBaseUrl;
 
-  /// The single STUN server the peer connection is built with, injected the
-  /// same way and under the same name as in `remote_control_web`:
+  /// A STUN server for development, used **only when the backend answers that
+  /// it has no ICE server at all**. Injected under the same name as in
+  /// `remote_control_web`:
   ///
   /// ```text
   /// flutter run --dart-define=WEBRTC_STUN_URL=stun:stun.l.google.com:19302
   /// ```
   ///
-  /// Empty by default, which means no ICE servers at all — host candidates
-  /// only. That is the right default for the LAN test this stage aims at, where
-  /// a public STUN server adds a round trip and discovers an address neither
-  /// end needs.
+  /// Empty by default. The servers of a real deployment, TURN included, come
+  /// from `GET /device/remote-sessions/:id/ice-config` for each session
+  /// (`ICE_STUN_URLS` and `ICE_TURN_URLS` in the backend), and a single one of
+  /// them there is enough for this define to be ignored: a value compiled into
+  /// an APK never competes with, or is added to, the backend's. It is not a
+  /// fallback for a request that failed either.
   ///
-  /// Both clients must be configured alike for a real test, and STUN is not a
-  /// guarantee: it discovers a public address, it does not relay, so two peers
-  /// behind restrictive NATs still will not connect. That is what TURN is for,
-  /// and TURN is deliberately not configured here — it needs a server and
-  /// credentials, and a credential compiled into an APK is not a credential.
+  /// It stays because the console still reads its own from the same define, and
+  /// a build made with it has to keep working against a backend with nothing
+  /// configured. It can only be STUN: a TURN credential compiled into an APK is
+  /// not a credential. See `docs/ICE_TURN_INTEGRATION.md`.
   final String webRtcStunUrl;
 
   final Duration connectTimeout;

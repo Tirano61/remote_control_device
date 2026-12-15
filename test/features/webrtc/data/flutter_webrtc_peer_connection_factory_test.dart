@@ -33,6 +33,51 @@ void main() {
       ]);
     });
 
+    test('gives the TURN entry its credentials, and only that one', () {
+      final configuration = peerConnectionConfigurationOf(
+        const WebRtcIceConfiguration([
+          WebRtcIceServer(['stun:turn.example.net:3478']),
+          WebRtcIceServer(
+            [
+              'turn:turn.example.net:3478?transport=udp',
+              'turn:turn.example.net:3478?transport=tcp',
+              'turns:turn.example.net:443?transport=tcp',
+            ],
+            username: 'temporary-username',
+            credential: 'temporary-password',
+          ),
+        ]),
+      );
+
+      // No `null` username on the first: the plugin reads the key, not its
+      // value, to decide whether the server has credentials.
+      expect(configuration['iceServers'], [
+        {
+          'urls': ['stun:turn.example.net:3478'],
+        },
+        {
+          'urls': [
+            'turn:turn.example.net:3478?transport=udp',
+            'turn:turn.example.net:3478?transport=tcp',
+            'turns:turn.example.net:443?transport=tcp',
+          ],
+          'username': 'temporary-username',
+          'credential': 'temporary-password',
+        },
+      ]);
+    });
+
+    test('names the transport policy the way RTCConfiguration does', () {
+      String? policyOf(WebRtcIceTransportPolicy policy) =>
+          peerConnectionConfigurationOf(
+                WebRtcIceConfiguration(const [], transportPolicy: policy),
+              )['iceTransportPolicy']
+              as String?;
+
+      expect(policyOf(WebRtcIceTransportPolicy.all), 'all');
+      expect(policyOf(WebRtcIceTransportPolicy.relay), 'relay');
+    });
+
     test('adds nothing else the plugin would act on', () {
       final configuration = peerConnectionConfigurationOf(
         const WebRtcIceConfiguration.none(),
@@ -40,6 +85,7 @@ void main() {
 
       expect(configuration.keys, {
         'iceServers',
+        'iceTransportPolicy',
         'sdpSemantics',
         'enableCpuOveruseDetection',
       });

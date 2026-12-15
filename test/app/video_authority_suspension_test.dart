@@ -33,7 +33,6 @@ import 'package:remote_control_device/features/support/presentation/bloc/support
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_connection_state.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_data_channel_message.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_data_channel_state.dart';
-import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_ice_configuration.dart';
 import 'package:remote_control_device/features/webrtc/presentation/bloc/webrtc_session/webrtc_session_bloc.dart';
 
 import '../fakes/device_fakes.dart';
@@ -125,7 +124,7 @@ void main() {
     webRtcBloc = WebRtcSessionBloc(
       peerConnectionFactory: peerFactory,
       signaling: signalingBloc,
-      iceConfiguration: const WebRtcIceConfiguration.none(),
+      iceConfigurations: FakeIceConfigurationSource(),
       screenCapture: screenCapture,
       remoteControl: accessibility,
       timerFactory: timers.factory,
