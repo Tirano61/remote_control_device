@@ -347,6 +347,8 @@ nothing else.
 ## Answering an offer
 
 ```text
+GET …/ice-config, then the peer      docs/ICE_TURN_INTEGRATION.md
+    │
 setRemoteDescription(offer)          the offer's m=video becomes a transceiver
     │
 flush queued remote ICE

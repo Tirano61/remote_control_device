@@ -12,6 +12,11 @@ consent → foreground service → capture order, and what happens when the user
 declines — is written up in
 [docs/webrtc/SCREEN_SHARING.md](docs/webrtc/SCREEN_SHARING.md).
 
+The STUN/TURN servers of each connection come from the backend, per remote
+session, with temporary credentials:
+[docs/ICE_TURN_INTEGRATION.md](docs/ICE_TURN_INTEGRATION.md). It needs a backend
+with its Prompt 42 (`GET /device/remote-sessions/:id/ice-config`).
+
 How the device holds and ends a remote session — including why FINALIZAR
 ASISTENCIA is irreversible on the tablet even when the server cannot be reached —
 is in [docs/remote_session/LIFECYCLE.md](docs/remote_session/LIFECYCLE.md).
@@ -76,7 +81,8 @@ When the Dev Tunnel URL changes, edit the `BACKEND_BASE_URL` line of that
 configuration in `.vscode/launch.json` and launch again. No Dart code changes,
 no configuration assets: the source of the value during debugging is still the
 `--dart-define` that VS Code injects. `WEBRTC_STUN_URL` is left empty there on
-purpose (host candidates only); it can be filled in the same way later.
+purpose: it is a development aid that only counts when the backend answers that
+it has no ICE server at all.
 
 Only `launch.json` is versioned; the rest of `.vscode/` is personal and
 ignored.
