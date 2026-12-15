@@ -1,5 +1,9 @@
+import 'dart:developer' as developer;
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
+import 'package:remote_control_device/core/async/android_elapsed_realtime_clock.dart';
+import 'package:remote_control_device/core/async/monotonic_clock.dart';
 import 'package:remote_control_device/core/config/app_config.dart';
 import 'package:remote_control_device/core/network/api_client.dart';
 import 'package:remote_control_device/core/session/device_credential_revocation.dart';
@@ -55,8 +59,12 @@ import 'package:remote_control_device/features/support/domain/usecases/cancel_su
 import 'package:remote_control_device/features/support/domain/usecases/load_current_support_request.dart';
 import 'package:remote_control_device/features/support/domain/usecases/reject_support_request.dart';
 import 'package:remote_control_device/features/signaling/domain/signaling_client.dart';
+import 'package:remote_control_device/features/webrtc/data/datasources/ice_configuration_remote_data_source.dart';
 import 'package:remote_control_device/features/webrtc/data/flutter_webrtc_peer_connection_factory.dart';
+import 'package:remote_control_device/features/webrtc/data/repositories/ice_configuration_repository_impl.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_ice_configuration.dart';
+import 'package:remote_control_device/features/webrtc/domain/ice_configuration_source.dart';
+import 'package:remote_control_device/features/webrtc/domain/remote_session_ice_configurations.dart';
 import 'package:remote_control_device/features/webrtc/domain/webrtc_peer_client.dart';
 import 'package:remote_control_device/features/support/domain/usecases/request_support.dart';
 
@@ -84,7 +92,7 @@ class AppDependencies {
     required this.closeRemoteSession,
     required this.endedRemoteSessionStore,
     required this.peerConnectionFactory,
-    required this.iceConfiguration,
+    required this.iceConfigurations,
     required this.screenCaptureClient,
     required this.remoteControlAccessibility,
     required this.networkMonitor,
@@ -100,6 +108,7 @@ class AppDependencies {
     DeviceInfoProvider? deviceInfoProvider,
     DeviceRealtimeChannel? realtimeChannel,
     WebRtcPeerConnectionFactory? peerConnectionFactory,
+    IceConfigurationSource? iceConfigurations,
     ScreenCaptureClient? screenCaptureClient,
     RemoteControlAccessibilityClient? remoteControlAccessibility,
     NetworkAvailabilityMonitor? networkMonitor,
@@ -190,9 +199,21 @@ class AppDependencies {
       // an offer arrives.
       peerConnectionFactory:
           peerConnectionFactory ?? const FlutterWebRtcPeerConnectionFactory(),
-      iceConfiguration: WebRtcIceConfiguration.fromStunUrl(
-        resolvedConfig.webRtcStunUrl,
-      ),
+      iceConfigurations:
+          iceConfigurations ??
+          RemoteSessionIceConfigurations(
+            repository: IceConfigurationRepositoryImpl(
+              remoteDataSource: IceConfigurationRemoteDataSourceImpl(apiClient),
+              authenticatedRequest: authenticatedRequest,
+              tokenStore: tokenStore,
+            ),
+            tokenStore: tokenStore,
+            whenBackendHasNone: WebRtcIceConfiguration.fromStunUrl(
+              resolvedConfig.webRtcStunUrl,
+            ),
+            elapsed: _clockCountingSleep(),
+            log: _logIceConfiguration,
+          ),
       // And neither does this: building it shows no dialog, starts no service
       // and captures nothing. The screen is asked for at exactly one moment —
       // a valid offer inside a live remote session the user has already
@@ -231,6 +252,19 @@ class AppDependencies {
               ? EventChannelBatteryMonitor()
               : const SilentBatteryMonitor()),
     );
+  }
+
+  /// What the age of a TURN credential is measured with. The process clock
+  /// stops while the tablet sleeps and the credential does not; off Android,
+  /// where there is no such clock, nothing sleeps either.
+  static MonotonicClock _clockCountingSleep() {
+    final boottime = androidElapsedRealtimeClock();
+    if (boottime == null) return systemMonotonicClock;
+    return () => Duration(microseconds: boottime() ~/ 1000);
+  }
+
+  static void _logIceConfiguration(String message) {
+    if (kDebugMode) developer.log(message, name: 'ice');
   }
 
   final AppConfig config;
@@ -285,9 +319,9 @@ class AppDependencies {
   /// library no unit test can start.
   final WebRtcPeerConnectionFactory peerConnectionFactory;
 
-  /// The ICE servers every peer connection is built with, read once from the
-  /// compile-time environment. Empty means host candidates only.
-  final WebRtcIceConfiguration iceConfiguration;
+  /// The ICE servers of each peer connection, asked of the backend for the
+  /// session it belongs to. Holds temporary TURN credentials, in memory only.
+  final IceConfigurationSource iceConfigurations;
 
   /// Android's `MediaProjection`, behind its port.
   ///

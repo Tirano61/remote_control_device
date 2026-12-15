@@ -1356,6 +1356,26 @@ message. After a reconnection the publication waits behind the authority's
 REST reads (5 s settle; on the T10A it left 3.5 s after them). See
 [docs/diagnostics/DIAGNOSTICS.md](../diagnostics/DIAGNOSTICS.md).
 
+## ICE servers are not authority (Prompt 49)
+
+Between accepting an offer and building its peer connection, the tablet asks
+`GET /device/remote-sessions/:id/ice-config` for the STUN/TURN servers of that
+session. The read needs a live session, so its refusals say something about it,
+but they are not how the tablet learns that a session is over:
+
+* `403`, `404` and `409` leave the offer unanswered and cause one read of
+  `/current`. That read decides, as after any other notice;
+* a `200` confirms nothing: a suspended session stays suspended, and a recovery
+  offer is only accepted with the authority already confirmed, so after a network
+  cut the order is always socket → `/current` → room → offer → ice-config;
+* the end of the session — FINALIZAR, a close, a revocation, the grace period —
+  cancels a request on its way and drops the credentials kept for it.
+
+TURN credentials already issued stay valid on the TURN server until they expire.
+They let their holder reserve a relay, not join a session: what cuts the video and
+the control is what always did. See
+[ICE_TURN_INTEGRATION.md](../ICE_TURN_INTEGRATION.md).
+
 ## Heartbeat watchdog (Prompt 42)
 
 From the BACKEND Prompt 35 audit, after BACKEND Prompt 36 set the Engine.IO

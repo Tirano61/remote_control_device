@@ -112,7 +112,9 @@ class _RemoteControlAppState extends State<RemoteControlApp>
     _webRtcBloc = WebRtcSessionBloc(
       peerConnectionFactory: dependencies.peerConnectionFactory,
       signaling: _signalingBloc,
-      iceConfiguration: dependencies.iceConfiguration,
+      // The STUN/TURN servers of each peer connection, asked of the backend
+      // when an offer is accepted. Servers, not authority.
+      iceConfigurations: dependencies.iceConfigurations,
       // The screen, behind its own port. The bloc decides *when* it may be
       // asked for — only while answering an offer for a live remote session —
       // and the client decides how, in which order, and whether the user has

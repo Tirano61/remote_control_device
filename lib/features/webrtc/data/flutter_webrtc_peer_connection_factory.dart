@@ -46,14 +46,28 @@ class FlutterWebRtcPeerConnectionFactory
 }
 
 /// What the plugin is asked for when a peer connection is created.
+///
+/// The ICE part has the shape `RTCConfiguration` has in a browser. The Android
+/// plugin (`flutter_webrtc` 1.6.2+hotfix.2, `createIceServers` and
+/// `parseRTCConfiguration`) reads `urls` as a list, and uses `username` and
+/// `credential` only when both keys are there: a server without them carries
+/// neither, rather than two `null`s.
 @visibleForTesting
 Map<String, dynamic> peerConnectionConfigurationOf(
   WebRtcIceConfiguration configuration,
 ) => <String, dynamic>{
   'iceServers': [
     for (final server in configuration.iceServers)
-      <String, dynamic>{'urls': server.urls},
+      <String, dynamic>{
+        'urls': server.urls,
+        'username': ?server.username,
+        'credential': ?server.credential,
+      },
   ],
+  'iceTransportPolicy': switch (configuration.transportPolicy) {
+    WebRtcIceTransportPolicy.all => 'all',
+    WebRtcIceTransportPolicy.relay => 'relay',
+  },
   // Unified Plan is the only semantics current libwebrtc supports, and
   // naming it keeps this end from depending on a default that has changed
   // before. `remote_control_web` negotiates with the same semantics.

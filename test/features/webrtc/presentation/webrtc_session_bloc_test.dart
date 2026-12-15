@@ -10,6 +10,7 @@ import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_con
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_data_channel_message.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_data_channel_state.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_ice_configuration.dart';
+import 'package:remote_control_device/features/webrtc/domain/ice_configuration_source.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_session_description.dart';
 import 'package:remote_control_device/features/screen_capture/domain/entities/screen_capture_result.dart';
 import 'package:remote_control_device/features/screen_capture/domain/entities/screen_capture_status.dart';
@@ -52,7 +53,7 @@ void main() {
     bloc = WebRtcSessionBloc(
       peerConnectionFactory: factory,
       signaling: signaling,
-      iceConfiguration: const WebRtcIceConfiguration.none(),
+      iceConfigurations: FakeIceConfigurationSource(),
       screenCapture: screenCapture,
       remoteControl: FakeRemoteControlAccessibilityClient(),
     );
@@ -145,14 +146,16 @@ void main() {
       );
     });
 
-    test('the ICE configuration is the one it was built with', () async {
+    test('the ICE configuration is the one its source gave', () async {
       final configured = WebRtcIceConfiguration.fromStunUrl(
         'stun:stun.example.org:19302',
       );
       final scoped = WebRtcSessionBloc(
         peerConnectionFactory: factory,
         signaling: signaling,
-        iceConfiguration: configured,
+        iceConfigurations: FakeIceConfigurationSource(
+          IceConfigurationReady(configured),
+        ),
         screenCapture: FakeScreenCaptureClient(),
         remoteControl: FakeRemoteControlAccessibilityClient(),
       );

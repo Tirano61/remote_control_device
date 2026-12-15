@@ -17,6 +17,17 @@ import 'package:remote_control_device/features/webrtc/presentation/bloc/webrtc_s
 ///                          active + confirmed id ──> may a command be obeyed?
 /// ```
 ///
+/// And one thing goes the other way:
+///
+/// ```text
+/// WebRtcSessionBloc.sessionDoubts   the backend refused an ICE configuration
+///                                   for the live session (404, 409…)
+///                                     ──> RemoteSessionBloc reads /current
+/// ```
+///
+/// The refusal is not taken as the truth about the session. It is a reason to
+/// ask, and the read that follows decides, as after any other notice.
+///
 /// Only the first of those starts anything. The rest are preconditions, and the
 /// disappearance of a joined or live session is what ends a negotiation — never
 /// their arrival.
@@ -46,6 +57,7 @@ class WebRtcCoordinator {
   StreamSubscription<RemoteSignalingMessage>? _incomingSubscription;
   StreamSubscription<SignalingState>? _signalingSubscription;
   StreamSubscription<RemoteSessionState>? _remoteSessionSubscription;
+  StreamSubscription<String>? _doubtSubscription;
 
   void start() {
     // The current values count, not only future transitions: on a restart the
@@ -65,6 +77,14 @@ class WebRtcCoordinator {
     _remoteSessionSubscription = _remoteSessionBloc.stream.listen(
       _forwardRemoteSession,
     );
+    _doubtSubscription = _webRtcBloc.sessionDoubts.listen(_onSessionDoubt);
+  }
+
+  /// Only while that session is the live one: anything else has been settled
+  /// already.
+  void _onSessionDoubt(String remoteSessionId) {
+    if (_liveIdOf(_remoteSessionBloc.state) != remoteSessionId) return;
+    _remoteSessionBloc.add(const RemoteSessionSyncRequested());
   }
 
   /// Authorisation first, then existence. When the user ends the assistance
@@ -159,8 +179,10 @@ class WebRtcCoordinator {
     await _incomingSubscription?.cancel();
     await _signalingSubscription?.cancel();
     await _remoteSessionSubscription?.cancel();
+    await _doubtSubscription?.cancel();
     _incomingSubscription = null;
     _signalingSubscription = null;
     _remoteSessionSubscription = null;
+    _doubtSubscription = null;
   }
 }

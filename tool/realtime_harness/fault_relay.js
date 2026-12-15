@@ -1,6 +1,7 @@
 /*
  * Fault relay for physical tests of the /devices recovery (Prompts 35–36),
- * the authority recovery (Prompt 38) and the idempotent close (Prompt 39).
+ * the authority recovery (Prompt 38), the idempotent close (Prompt 39) and the
+ * ICE configuration (Prompt 49).
  *
  * Sits between a tablet and a real backend it never modifies:
  *
@@ -58,6 +59,15 @@
  *                        now that answers after the reads made behind it, as
  *                        the late answer of D1 did (Prompt 41). Keep it under
  *                        the client's 15 s receive timeout
+ *   holdIceRequestMs ms  the next GET /device/remote-sessions/:id/ice-config is
+ *                        held here ms before the backend sees it: whatever
+ *                        happens meanwhile (a close, a deactivation) happened
+ *                        before anything was issued (Prompt 49)
+ *   holdIceMs ms         the next one is forwarded at once and the backend's
+ *                        answer held ms: credentials issued before what happens
+ *                        meanwhile, and delivered after it (Prompt 49)
+ *   failNextIce n        the next n are answered with failIceStatus (503 unless
+ *                        set) without reaching the backend (Prompt 49)
  *
  * Every GET /device/remote-sessions/current is numbered (`current#n`, in the
  * order it reached the relay) and its answer summarised like a device close,
@@ -77,9 +87,12 @@
  * contract, nothing secret; and every POST /device/diagnostics is logged with
  * the readings it carried (app version, build, battery level, charging - the
  * four contract fields, which hold nothing secret), the names of any other
- * keys, and the answer's applied / code / retryAfterSeconds (Prompt 48). A Device JWT is only ever recorded as `tok#n`, the
- * order in which this relay first saw it; the mapping lives in memory and dies
- * with the process.
+ * keys, and the answer's applied / code / retryAfterSeconds (Prompt 48). The
+ * answer to an ice-config request is logged as how many STUN and TURN URLs it
+ * has, over which transports, its policy and its validity - never a URL, a
+ * username or a credential (Prompt 49). A Device JWT is only ever recorded as
+ * `tok#n`, the order in which this relay first saw it; the mapping lives in
+ * memory and dies with the process.
  *
  * Needs the `ws` package. Install it in a directory of its own
  * (`npm install ws@8` in a scratch folder) and point NODE_PATH there. Do not
@@ -89,7 +102,9 @@
  *
  *   NODE_PATH=<scratch>/node_modules node tool/realtime_harness/fault_relay.js
  *
- * Env: RELAY_PORT (3010), CTL_PORT (3011), UPSTREAM (http://127.0.0.1:3000).
+ * Env: RELAY_PORT (3010), CTL_PORT (3011), UPSTREAM (http://127.0.0.1:3000),
+ * RELAY_HOST (127.0.0.1; the LAN address of this machine lets a tablet on the
+ * same network use the relay with no tunnel. Only for an isolated backend).
  */
 'use strict';
 
@@ -98,6 +113,7 @@ const crypto = require('crypto');
 const { WebSocket, WebSocketServer } = require('ws');
 
 const RELAY_PORT = Number(process.env.RELAY_PORT ?? 3010);
+const RELAY_HOST = process.env.RELAY_HOST ?? '127.0.0.1';
 const CTL_PORT = Number(process.env.CTL_PORT ?? 3011);
 const UPSTREAM = new URL(process.env.UPSTREAM ?? 'http://127.0.0.1:3000');
 
@@ -129,6 +145,10 @@ const faults = {
   holdCurrentMs: 0,
   failNextDiagnostics: 0,
   failDiagnosticsStatus: 503,
+  holdIceRequestMs: 0,
+  holdIceMs: 0,
+  failNextIce: 0,
+  failIceStatus: 503,
 };
 const DIAGNOSTICS_FIELDS = ['appVersion', 'appBuildNumber', 'batteryLevel', 'isCharging'];
 
@@ -152,6 +172,26 @@ const diagnosticsAnswer = (buffer) => {
     const json = JSON.parse(buffer.toString('utf8'));
     if ('applied' in json) return { applied: json.applied };
     return { code: json.code ?? null, retryAfterSeconds: json.retryAfterSeconds ?? null };
+  } catch (_) {
+    return { answer: 'unparsed' };
+  }
+};
+
+/** What an ice-config answer offers, or its code and wait; nothing else. */
+const iceAnswer = (buffer) => {
+  try {
+    const json = JSON.parse(buffer.toString('utf8'));
+    if (!Array.isArray(json.iceServers)) {
+      return { code: json.code ?? null, retryAfterSeconds: json.retryAfterSeconds ?? null };
+    }
+    const urls = json.iceServers.flatMap((server) => server.urls);
+    const turn = urls.filter((url) => /^turns?:/.test(url));
+    return {
+      stun: urls.length - turn.length,
+      turn: turn.map((url) => (url.startsWith('turns:') ? 'tls' : /transport=tcp$/.test(url) ? 'tcp' : 'udp')),
+      policy: json.iceTransportPolicy,
+      ttlSeconds: json.ttlSeconds,
+    };
   } catch (_) {
     return { answer: 'unparsed' };
   }
@@ -181,6 +221,7 @@ const bearer = (headers) =>
 const cut = () => Date.now() < faults.cutUntil;
 
 const CLOSE_PATH = /^\/device\/remote-sessions\/([^/?]+)\/close$/;
+const ICE_PATH = /^\/device\/remote-sessions\/([^/?]+)\/ice-config$/;
 
 /** id, status, endedBy, endedAt of a RemoteSession body; nothing else. */
 const summarise = (buffer) => {
@@ -298,6 +339,52 @@ const server = http.createServer((req, res) => {
       });
       up.end(body);
     });
+    return;
+  }
+
+  if (req.method === 'GET' && ICE_PATH.test(req.url)) {
+    const entry = { ev: 'ice', session: ICE_PATH.exec(req.url)[1], auth: bearer(req.headers) };
+    if (faults.failNextIce > 0) {
+      faults.failNextIce--;
+      const status = faults.failIceStatus;
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ statusCode: status, message: 'synthesised' }));
+      log({ ...entry, status, note: 'synthesised by relay (failNextIce)' });
+      return;
+    }
+    const holdRequest = faults.holdIceRequestMs;
+    const holdAnswer = faults.holdIceMs;
+    faults.holdIceRequestMs = 0;
+    faults.holdIceMs = 0;
+    if (holdRequest > 0 || holdAnswer > 0) log({ ...entry, ev: 'ice-held', holdRequest, holdAnswer });
+    setTimeout(() => {
+      const up = http.request(
+        { hostname: UPSTREAM.hostname, port: UPSTREAM.port, path: req.url, method: req.method, headers },
+        (upRes) => {
+          const body = [];
+          upRes.on('data', (c) => body.push(c));
+          upRes.on('end', () => {
+            const buffer = Buffer.concat(body);
+            const answered = { status: upRes.statusCode, ...iceAnswer(buffer) };
+            setTimeout(() => {
+              if (res.destroyed || req.socket.destroyed) {
+                log({ ...entry, ...answered, note: 'client connection already gone' });
+                return;
+              }
+              res.writeHead(upRes.statusCode, upRes.headers);
+              res.end(buffer);
+              log({ ...entry, ...answered });
+            }, holdAnswer);
+          });
+        },
+      );
+      up.on('error', (e) => {
+        res.writeHead(502);
+        res.end();
+        log({ ...entry, status: 502, error: e.code });
+      });
+      up.end();
+    }, holdRequest);
     return;
   }
 
@@ -500,7 +587,7 @@ function relayWebSocket(req, client) {
   client.on('error', closeBoth);
 }
 
-server.listen(RELAY_PORT, '127.0.0.1', () =>
+server.listen(RELAY_PORT, RELAY_HOST, () =>
   log({ ev: 'listening', relay: RELAY_PORT, ctl: CTL_PORT, upstream: UPSTREAM.origin }),
 );
 
@@ -535,6 +622,9 @@ http
         if (typeof cmd.failNextCurrent === 'number') faults.failNextCurrent = cmd.failNextCurrent;
         if (typeof cmd.failNextDiagnostics === 'number') faults.failNextDiagnostics = cmd.failNextDiagnostics;
         if (typeof cmd.failDiagnosticsStatus === 'number') faults.failDiagnosticsStatus = cmd.failDiagnosticsStatus;
+        for (const k of ['holdIceRequestMs', 'holdIceMs', 'failNextIce', 'failIceStatus']) {
+          if (typeof cmd[k] === 'number') faults[k] = cmd[k];
+        }
         if (typeof cmd.deviceClose === 'string' || cmd.deviceCurrent === true) {
           const isClose = typeof cmd.deviceClose === 'string';
           if (isClose && !/^[0-9a-f-]{36}$/i.test(cmd.deviceClose)) return reply(400, { error: 'not a UUID' });

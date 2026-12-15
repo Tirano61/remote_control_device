@@ -28,8 +28,8 @@ import 'package:remote_control_device/features/webrtc/domain/entities/sdp_origin
 import 'package:remote_control_device/features/webrtc/domain/entities/screen_video_attachment.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_connection_state.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_data_channel_state.dart';
-import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_ice_configuration.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_session_description.dart';
+import 'package:remote_control_device/features/webrtc/domain/ice_configuration_source.dart';
 import 'package:remote_control_device/features/webrtc/domain/webrtc_peer_client.dart';
 import 'package:remote_control_device/features/webrtc/domain/webrtc_signaling_gateway.dart';
 
@@ -66,6 +66,13 @@ part 'webrtc_session_state.dart';
 /// the technician is in the room; it does not say an offer is coming, and
 /// building a peer connection on it would leave a connection with nothing to
 /// apply — or, worse, tempt this side into offering.
+///
+/// Between accepting an offer and building its peer connection, the ICE servers
+/// are asked of the backend ([IceConfigurationSource]). That is the only thing
+/// the answer decides: what admitted the offer is checked again once it
+/// arrives, and the screen and the control keep their own gates. Without a
+/// configuration no connection is built and the offer goes unanswered; the web
+/// makes another one.
 ///
 /// Generations are the other structural idea here. A peer connection keeps
 /// reporting state after the moment it was given up on, so every callback is
@@ -119,7 +126,7 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
   WebRtcSessionBloc({
     required WebRtcPeerConnectionFactory peerConnectionFactory,
     required WebRtcSignalingGateway signaling,
-    required WebRtcIceConfiguration iceConfiguration,
+    required IceConfigurationSource iceConfigurations,
     required ScreenCaptureClient screenCapture,
     required RemoteControlAccessibilityClient remoteControl,
     Duration orphanCaptureTimeout = defaultOrphanCaptureTimeout,
@@ -128,7 +135,7 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
     HeartbeatEvidenceSource? transmissionEvidence,
   }) : _peerConnectionFactory = peerConnectionFactory,
        _signaling = signaling,
-       _iceConfiguration = iceConfiguration,
+       _iceConfigurations = iceConfigurations,
        _screenCapture = screenCapture,
        _remoteControl = remoteControl,
        _orphanCaptureTimeout = orphanCaptureTimeout,
@@ -198,7 +205,11 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
 
   final WebRtcPeerConnectionFactory _peerConnectionFactory;
   final WebRtcSignalingGateway _signaling;
-  final WebRtcIceConfiguration _iceConfiguration;
+
+  /// Where every peer connection gets its ICE servers from, right before it is
+  /// built. It holds the temporary TURN credentials; this bloc only passes them
+  /// on, and they never reach a state or a log.
+  final IceConfigurationSource _iceConfigurations;
   final ScreenCaptureClient _screenCapture;
   final RemoteControlAccessibilityClient _remoteControl;
   final Duration _orphanCaptureTimeout;
@@ -224,6 +235,15 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
   /// Moves on every opening, so that the answer about an older one is told
   /// from the one that holds.
   int _transmissionEpoch = 0;
+
+  final StreamController<String> _sessionDoubts =
+      StreamController<String>.broadcast();
+
+  /// The remote sessions the backend refused an ICE configuration for, in a
+  /// way that contradicts what this tablet believes of them: closed, or not
+  /// its own. It decides nothing here; what the session is gets settled by
+  /// reading it, and that is not this bloc's to do.
+  Stream<String> get sessionDoubts => _sessionDoubts.stream;
 
   late final StreamSubscription<String> _platformStopSubscription;
 
@@ -504,6 +524,12 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
     _negotiatedOfferSdp = offer.sdp;
     emit(WebRtcPreparing(sessionId, screenCapture: _screenCaptureStatus));
 
+    // Asked now and waited for below, so the request and the release of the
+    // old peer do not add up. An offer replacing one whose request is still on
+    // its way shares that request: same session, same answer.
+    final wasConfirmed = _confirmedRemoteSessionId == sessionId;
+    final iceConfiguration = _iceConfigurations.obtain(sessionId);
+
     // A previous negotiation — failed, closed, or superseded by this offer —
     // releases everything it held before a new one exists, so the two never
     // share a channel or a candidate queue. The remote candidates already
@@ -511,9 +537,29 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
     await _releasePeer(keepRemoteIce: true);
     if (generation != _generation) return;
 
+    final ice = await iceConfiguration;
+    // Replaced or withdrawn while it was being asked: the answer is for a
+    // negotiation that no longer exists, whatever it says.
+    if (generation != _generation) return;
+    if (ice is! IceConfigurationReady) {
+      _log('offer not answered for $sessionId: no ice configuration');
+      await _giveUpOnOffer(sessionId, emit);
+      if (ice is IceConfigurationDenied &&
+          ice.refusal.contradictsSession &&
+          !_sessionDoubts.isClosed) {
+        _sessionDoubts.add(sessionId);
+      }
+      return;
+    }
+    if (!_mayStillAnswer(sessionId, confirmed: wasConfirmed)) {
+      _log('offer not answered for $sessionId: it may no longer be');
+      await _giveUpOnOffer(sessionId, emit);
+      return;
+    }
+
     WebRtcPeerConnection peer;
     try {
-      peer = await _peerConnectionFactory.create(_iceConfiguration);
+      peer = await _peerConnectionFactory.create(ice.configuration);
     } catch (_) {
       if (generation != _generation) return;
       _log('peer connection could not be created for $sessionId');
@@ -603,6 +649,33 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
       await _teardownPeer();
       emit(WebRtcFailed(sessionId, screenCapture: _screenCaptureStatus));
     }
+  }
+
+  /// Whether what let the offer in still holds, after the wait for its ICE
+  /// configuration. Nearly every way of losing it also abandons the negotiation
+  /// (the room left, the session gone); this is for the few event-loop turns in
+  /// which one has reached this bloc and the other has not.
+  ///
+  /// [confirmed]: the session's authority was confirmed when the offer was
+  /// accepted, so it has to be now. A configuration is not a substitute for it.
+  bool _mayStillAnswer(String sessionId, {required bool confirmed}) =>
+      !isClosed &&
+      _joinedRemoteSessionId == sessionId &&
+      _liveRemoteSessionId == sessionId &&
+      _screenRevokedSessionId != sessionId &&
+      (!confirmed || _confirmedRemoteSessionId == sessionId);
+
+  /// Ends a negotiation that never got to build a peer connection. The offer is
+  /// left unanswered and, as after any failure, the next one is the web's.
+  Future<void> _giveUpOnOffer(
+    String sessionId,
+    Emitter<WebRtcSessionState> emit,
+  ) async {
+    final released = _teardownPeer();
+    final generation = _generation;
+    await released;
+    if (generation != _generation || isClosed) return;
+    emit(WebRtcFailed(sessionId, screenCapture: _screenCaptureStatus));
   }
 
   // --------------------------------------------------------- screen capture
@@ -928,6 +1001,8 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
       _acceptedOfferOrigins.clear();
       _offerOriginsSessionId = null;
     }
+    // TURN credentials belong to one session: none of another is kept.
+    _iceConfigurations.keepOnly(sessionId);
 
     // A screen Android took away belongs to the session it was taken from. The
     // next assistance starts clean, with its own Android dialog.
@@ -1782,6 +1857,8 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
   /// for.
   Future<void> _teardownPeer() async {
     _generation++;
+    // Nor is anyone left waiting for the ICE configuration of its next one.
+    _iceConfigurations.abandon();
     // No command of the peer going away starts from here on.
     _syncControlGate();
     // Cleared here and not in [_releasePeer]: the offer being negotiated is
@@ -1855,6 +1932,8 @@ class WebRtcSessionBloc extends Bloc<WebRtcSessionEvent, WebRtcSessionState> {
     await _platformStopSubscription.cancel();
     await _evidenceSubscription?.cancel();
     await _teardownPeer();
+    _iceConfigurations.keepOnly(null);
+    await _sessionDoubts.close();
     // The screen goes with the application. A capture that outlived the
     // process that authorised it would be a notification the user cannot get
     // rid of, over a MediaProjection nothing is reading.
