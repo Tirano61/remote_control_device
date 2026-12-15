@@ -17,6 +17,7 @@ import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_dat
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_data_channel_state.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_ice_configuration.dart';
 import 'package:remote_control_device/features/webrtc/domain/entities/webrtc_session_description.dart';
+import 'package:remote_control_device/features/webrtc/domain/ice_configuration_source.dart';
 import 'package:remote_control_device/features/webrtc/domain/webrtc_peer_client.dart';
 import 'package:remote_control_device/features/webrtc/domain/webrtc_signaling_gateway.dart';
 
@@ -360,6 +361,42 @@ class FakeWebRtcDataChannel implements WebRtcDataChannel {
   void pushImeEnter(String id) => pushFrame(
     WebRtcDataChannelMessage.text('{"v":1,"type":"ime_enter","id":"$id"}'),
   );
+}
+
+/// Answers every negotiation with [outcome] — no ICE servers unless a test
+/// says otherwise — and records who asked and what was given up.
+class FakeIceConfigurationSource implements IceConfigurationSource {
+  FakeIceConfigurationSource([
+    this.outcome = const IceConfigurationReady(WebRtcIceConfiguration.none()),
+  ]);
+
+  IceConfigurationOutcome outcome;
+
+  /// When set, [obtain] does not answer until the test completes it: the
+  /// request is on the wire.
+  Completer<void>? gate;
+
+  /// The session of every request, in order.
+  final List<String> requested = [];
+
+  /// Every session [keepOnly] was told to keep, in order.
+  final List<String?> kept = [];
+
+  int abandonCount = 0;
+
+  @override
+  Future<IceConfigurationOutcome> obtain(String remoteSessionId) async {
+    requested.add(remoteSessionId);
+    final answer = outcome;
+    await gate?.future;
+    return answer;
+  }
+
+  @override
+  void abandon() => abandonCount++;
+
+  @override
+  void keepOnly(String? remoteSessionId) => kept.add(remoteSessionId);
 }
 
 /// The signaling half, recording exactly what would go on the wire.
