@@ -101,8 +101,10 @@ class AppDependencies {
     required this.batteryMonitor,
   });
 
+  /// [config] has no default: which backend this installation talks to is
+  /// decided, and checked, before anything is built (`main.dart`).
   factory AppDependencies.bootstrap({
-    AppConfig? config,
+    required AppConfig config,
     DeviceCredentialsStorage? credentialsStorage,
     EndedRemoteSessionStore? endedRemoteSessionStore,
     DeviceInfoProvider? deviceInfoProvider,
@@ -115,9 +117,8 @@ class AppDependencies {
     BatteryMonitor? batteryMonitor,
     AppBuildSource? appBuildSource,
   }) {
-    final resolvedConfig = config ?? AppConfig.fromEnvironment();
     final tokenStore = InMemoryDeviceTokenStore();
-    final apiClient = ApiClient(config: resolvedConfig, tokenStore: tokenStore);
+    final apiClient = ApiClient(config: config, tokenStore: tokenStore);
     final credentialRevocation = DeviceCredentialRevocation();
     final loginEvents = DeviceLoginEvents();
 
@@ -166,7 +167,7 @@ class AppDependencies {
     );
 
     return AppDependencies._(
-      config: resolvedConfig,
+      config: config,
       tokenStore: tokenStore,
       credentialsStorage: storage,
       credentialRevocation: credentialRevocation,
@@ -183,7 +184,7 @@ class AppDependencies {
       // Constructing it opens nothing: the socket is only built on connect().
       realtimeChannel:
           realtimeChannel ??
-          SocketIoDeviceRealtimeClient(config: resolvedConfig),
+          SocketIoDeviceRealtimeClient(config: config),
       requestSupport: RequestSupport(supportRepository),
       loadCurrentSupportRequest: LoadCurrentSupportRequest(supportRepository),
       acceptSupportRequest: AcceptSupportRequest(supportRepository),
@@ -209,7 +210,7 @@ class AppDependencies {
             ),
             tokenStore: tokenStore,
             whenBackendHasNone: WebRtcIceConfiguration.fromStunUrl(
-              resolvedConfig.webRtcStunUrl,
+              config.webRtcStunUrl,
             ),
             elapsed: _clockCountingSleep(),
             log: _logIceConfiguration,
