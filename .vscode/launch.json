@@ -2,10 +2,10 @@
   // Configuraciones de Run and Debug para remote_control_device.
   //
   // La app lee BACKEND_BASE_URL y WEBRTC_STUN_URL en tiempo de compilación con
-  // String.fromEnvironment (lib/core/config/app_config.dart). Cada configuración
-  // inyecta esos valores con --dart-define mediante "toolArgs", que la extensión
-  // de Dart pasa a `flutter run`. No hay JSON de configuración en assets ni URLs
-  // en código Dart: para cambiar una URL, editar este archivo y volver a lanzar.
+  // String.fromEnvironment (lib/core/config/build_configuration.dart). Cada
+  // configuración inyecta esos valores mediante "toolArgs", que la extensión de
+  // Dart pasa a `flutter run`. Para cambiar una URL de desarrollo, editar este
+  // archivo y volver a lanzar. Sin --flavor se usa el flavor development.
   //
   // WEBRTC_STUN_URL se deja vacío a propósito (sin servidores ICE: sólo
   // candidatos host, suficiente para pruebas en LAN). Cuando haga falta un
@@ -54,24 +54,24 @@
       ]
     },
     {
-      // RELEASE en el dispositivo: ejecuta `flutter run --release` con la URL
-      // del backend productivo. Sin depurador ni hot reload; sirve para probar
-      // el comportamiento real de release (por ejemplo, el bloqueo de http://).
+      // PRODUCCIÓN en el dispositivo: instala y ejecuta la aplicación de
+      // producción (flavor production, release) contra el backend productivo.
+      // Es otra aplicación, con su propio enrolamiento, y se firma con el
+      // keystore privado: necesita android/key.properties. Sin depurador ni hot
+      // reload. Ver docs/ANDROID_PRODUCTION_BUILD.md.
       //
-      // Reemplazar api.example.com por el dominio real. Debe ser https://
-      // obligatoriamente: los builds release no permiten tráfico cleartext, y
-      // la URL del socket (wss://) se deriva de este mismo valor.
-      //
-      // Esto NO genera el APK distribuible. Para eso usar la línea de comandos:
-      //   flutter build apk --release --dart-define=BACKEND_BASE_URL=https://...
-      "name": "remote_control_device - Release",
+      // El APK distribuible se genera desde la línea de comandos:
+      //   flutter build apk --flavor production --release
+      //       --dart-define-from-file=config/production.json
+      "name": "remote_control_device - Production",
       "type": "dart",
       "request": "launch",
       "program": "lib/main.dart",
       "flutterMode": "release",
       "toolArgs": [
-        "--dart-define=BACKEND_BASE_URL=https://api.example.com",
-        "--dart-define=WEBRTC_STUN_URL="
+        "--flavor",
+        "production",
+        "--dart-define-from-file=config/production.json"
       ]
     }
   ]
