@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Both applications can be installed on the same tablet. "DEV" goes first because launchers cut
+     long names at the end, and in the accessibility settings too: enabling the wrong service
+     leaves the other application without remote control. -->
+<resources>
+    <string name="app_name">DEV Asistencia remota</string>
+    <string name="remote_control_accessibility_label">DEV Control remoto de asistencia</string>
+</resources>
