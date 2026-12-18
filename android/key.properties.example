@@ -1,0 +1,8 @@
+# Plantilla de android/key.properties, que no se versiona. Copiarla con ese nombre y completarla.
+# Solo hace falta para el flavor production. Ver docs/ANDROID_PRODUCTION_BUILD.md.
+#
+# storeFile: ruta absoluta, o relativa a android/app. En Windows usar / (o \\) como separador.
+storeFile=
+storePassword=
+keyAlias=
+keyPassword=

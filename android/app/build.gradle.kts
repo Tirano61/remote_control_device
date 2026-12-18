@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
@@ -5,7 +7,20 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Production signing. The keystore and its passwords belong to whoever publishes the
+// application: android/key.properties is never versioned, and neither is anything read from it
+// ever printed. Absent on a development machine, which is fine: only production needs it.
+// See docs/ANDROID_PRODUCTION_BUILD.md.
+val keyPropertiesFile: File = rootProject.file("key.properties")
+val keyProperties = Properties().apply {
+    if (keyPropertiesFile.isFile) keyPropertiesFile.inputStream().use { load(it) }
+}
+
+fun keyProperty(name: String): String? = keyProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+
 android {
+    // The package of the Kotlin classes and of R, the same in both flavors. It is not the
+    // application id: that one is below, and is what Android tells installations apart by.
     namespace = "com.example.remote_control_device"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
@@ -20,8 +35,6 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.remote_control_device"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -30,17 +43,54 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        // Left incomplete when key.properties is, and never filled with anything else: the
+        // checks at the end of this file stop the build.
+        create("production") {
+            storeFile = keyProperty("storeFile")?.let { file(it) }
+            storePassword = keyProperty("storePassword")
+            keyAlias = keyProperty("keyAlias")
+            keyPassword = keyProperty("keyPassword")
+        }
+    }
+
+    // Two applications that can live on the same tablet, each with its own storage, Keystore
+    // keys and enrollment.
+    flavorDimensions += "environment"
+    productFlavors {
+        // Also the flavor Flutter uses when none is given (default-flavor in pubspec.yaml).
+        create("development") {
+            dimension = "environment"
+            isDefault = true
+            // Unchanged since before the flavors existed, like its signature: an installed
+            // development application is updated in place and keeps its enrollment.
+            applicationId = "com.example.remote_control_device"
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        create("production") {
+            dimension = "environment"
+            applicationId = "ar.com.balanzashook.remotecontrol"
+            signingConfig = signingConfigs.getByName("production")
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // No signingConfig on purpose: it would win over the flavor's. The flavor decides.
         }
     }
 
     testOptions {
         // Log and ContextWrapper are stubs on the JVM, and the channel bridge touches both.
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+androidComponents {
+    // Production exists in release only. The debug and profile build types are signed with the
+    // debug key and are debuggable or profileable, and none of that may carry its id.
+    beforeVariants(selector().withFlavor("environment" to "production")) { variant ->
+        variant.enable = variant.buildType == "release"
     }
 }
 
