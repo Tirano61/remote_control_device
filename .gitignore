@@ -43,3 +43,13 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Signing material and installable packages, wherever they are put. android/.gitignore
+# covers android/ as well. The template android/key.properties.example is versioned.
+key.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.apk
+*.aab

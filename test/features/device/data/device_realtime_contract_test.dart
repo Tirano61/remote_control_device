@@ -82,7 +82,9 @@ void main() {
 
     test('follows the emulator default without it being repeated anywhere', () {
       expect(
-        AppConfig.fromEnvironment().deviceRealtimeUrl,
+        const AppConfig(
+          backendBaseUrl: AppConfig.defaultBackendBaseUrl,
+        ).deviceRealtimeUrl,
         '${AppConfig.defaultBackendBaseUrl}/devices',
       );
     });

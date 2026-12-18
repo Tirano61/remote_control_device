@@ -21,10 +21,24 @@ How the device holds and ends a remote session — including why FINALIZAR
 ASISTENCIA is irreversible on the tablet even when the server cannot be reached —
 is in [docs/remote_session/LIFECYCLE.md](docs/remote_session/LIFECYCLE.md).
 
+## Development and production
+
+Two Android flavors, which are two applications that can live on the same tablet:
+
+| | `development` (default) | `production` |
+| --- | --- | --- |
+| Application id | `com.example.remote_control_device` | `ar.com.balanzashook.remotecontrol` |
+| Name | DEV Asistencia remota | Asistencia remota |
+| Signature | Android debug key | private keystore (`android/key.properties`) |
+| Backend | any, with `--dart-define` | `https://api-soporte.balanzashook.com.ar` only |
+
+Signing, building, checking, installing, updating and numbering the production
+APK: [docs/ANDROID_PRODUCTION_BUILD.md](docs/ANDROID_PRODUCTION_BUILD.md).
+
 ## Backend base URL
 
-The base URL is the only environment-dependent setting and is injected at
-compile time from a single place, [lib/core/config/app_config.dart](lib/core/config/app_config.dart):
+The base URL is injected at compile time and checked in one place,
+[lib/core/config/build_configuration.dart](lib/core/config/build_configuration.dart):
 
 ```bash
 # development (Android emulator reaching the host machine)
@@ -34,10 +48,12 @@ flutter run --dart-define=BACKEND_BASE_URL=http://10.0.2.2:3000
 flutter run --dart-define=BACKEND_BASE_URL=http://192.168.1.50:3000
 
 # production
-flutter build apk --release --dart-define=BACKEND_BASE_URL=https://api.example.com
+flutter build apk --flavor production --release --dart-define-from-file=config/production.json
 ```
 
-Without the define, the default is `http://10.0.2.2:3000`.
+Without the define, a development build uses `http://10.0.2.2:3000`. A production
+build has no default: without its configuration, or with another backend, it does
+not compile.
 
 Debug builds allow cleartext `http://` traffic (see
 `android/app/src/debug/AndroidManifest.xml`); release builds keep Android's
@@ -65,13 +81,14 @@ device currently selected in VS Code:
 remote_control_device - Dev Tunnel         backend behind a VS Code Dev Tunnel
 remote_control_device - Local Backend      physical tablet -> NestJS on the LAN
 remote_control_device - Android Emulator   emulator -> host machine via 10.0.2.2
-remote_control_device - Release            flutter run --release, production URL
+remote_control_device - Production         flutter run --release, production flavor
 ```
 
-`Release` runs a release build on the selected device with the production
-`https://` URL (placeholder `api.example.com`); there is no debugger or hot
-reload in that mode. It does not produce the distributable APK, which is still
-built from the command line as shown above.
+`Production` installs and runs the production application on the selected
+device, against the production backend and signed with the private keystore;
+there is no debugger or hot reload in that mode. The other three are the
+development application. The distributable APK is built from the command line as
+shown above.
 
 `Local Backend` carries a placeholder IP (`192.168.1.100`); replace it with the
 LAN address of the machine running `remote_control_backend`. `localhost`,
@@ -162,4 +179,5 @@ backend keeps the last values with their `reportedAt`.
 ```bash
 flutter analyze
 flutter test
+cd android && ./gradlew :app:testDevelopmentDebugUnitTest
 ```

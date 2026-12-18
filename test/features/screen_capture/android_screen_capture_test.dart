@@ -67,19 +67,63 @@ void main() {
     });
   });
 
-  group('the merged manifest', () {
-    // Produced by `flutter build apk --debug`, and absent on a clean checkout.
-    // It is the one that ships, and it is not the one written by hand: the
-    // plugins merge their own permissions into it, so "we did not ask for the
-    // microphone" is only true once it has been read here.
+  // Produced by the build of each flavor, and absent on a clean checkout. They
+  // are the ones that ship, and not the one written by hand: the plugins merge
+  // their own permissions into them, so "we did not ask for the microphone" is
+  // only true once it has been read here.
+  for (final (:variant, :applicationId, :command) in const [
+    (
+      variant: 'DevelopmentDebug',
+      applicationId: 'com.example.remote_control_device',
+      command: 'flutter build apk --debug',
+    ),
+    (
+      variant: 'ProductionRelease',
+      applicationId: 'ar.com.balanzashook.remotecontrol',
+      command:
+          'flutter build apk --flavor production --release '
+          '--dart-define-from-file=config/production.json',
+    ),
+  ]) {
+    final directory = variant.replaceRange(0, 1, variant[0].toLowerCase());
     final merged = File(
-      'build/app/intermediates/merged_manifest/debug/'
-      'processDebugMainManifest/AndroidManifest.xml',
+      'build/app/intermediates/merged_manifest/$directory/'
+      'process${variant}MainManifest/AndroidManifest.xml',
     );
+    final skip = merged.existsSync() ? null : 'run $command first';
 
-    test(
-      'carries the service and its permissions',
-      () async {
+    group('the merged manifest of $variant', () {
+      test('belongs to its own application', () async {
+        final xml = await merged.readAsString();
+
+        expect(xml, contains('package="$applicationId"'));
+        // Two installations cannot share the authority of a provider: Android
+        // would refuse the second one.
+        for (final authority in RegExp(
+          r'android:authorities="([^"]*)"',
+        ).allMatches(xml).map((match) => match.group(1)!)) {
+          expect(authority, startsWith('$applicationId.'));
+        }
+      }, skip: skip);
+
+      test('keeps its components under the Kotlin package', () async {
+        final xml = await merged.readAsString();
+
+        for (final component in const [
+          'MainActivity',
+          'MediaProjectionForegroundService',
+          'RemoteControlAccessibilityService',
+        ]) {
+          expect(
+            xml,
+            contains(
+              'android:name="com.example.remote_control_device.$component"',
+            ),
+          );
+        }
+      }, skip: skip);
+
+      test('carries the service and its permissions', () async {
         final xml = await merged.readAsString();
 
         expect(
@@ -103,13 +147,9 @@ void main() {
             'MediaProjectionForegroundService"',
           ),
         );
-      },
-      skip: merged.existsSync() ? null : 'run flutter build apk --debug first',
-    );
+      }, skip: skip);
 
-    test(
-      'asks for no camera, microphone or location either',
-      () async {
+      test('asks for no camera, microphone or location either', () async {
         final xml = await merged.readAsString();
 
         // flutter_webrtc merges BLUETOOTH (maxSdkVersion 30) and
@@ -123,10 +163,29 @@ void main() {
         ]) {
           expect(xml, isNot(contains(permission)));
         }
-      },
-      skip: merged.existsSync() ? null : 'run flutter build apk --debug first',
-    );
-  });
+      }, skip: skip);
+    });
+  }
+
+  test(
+    'a production build is neither debuggable nor allowed cleartext',
+    () async {
+      final xml = await File(
+        'build/app/intermediates/merged_manifest/productionRelease/'
+        'processProductionReleaseMainManifest/AndroidManifest.xml',
+      ).readAsString();
+
+      expect(xml, isNot(contains('android:debuggable')));
+      expect(xml, isNot(contains('android:usesCleartextTraffic')));
+    },
+    skip:
+        File(
+          'build/app/intermediates/merged_manifest/productionRelease/'
+          'processProductionReleaseMainManifest/AndroidManifest.xml',
+        ).existsSync()
+        ? null
+        : 'needs the production build',
+  );
 
   group('what the manifest must not ask for', () {
     test('no camera, no microphone, no location', () {

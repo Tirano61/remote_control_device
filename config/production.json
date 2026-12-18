@@ -1,0 +1,4 @@
+{
+  "APP_ENVIRONMENT": "production",
+  "BACKEND_BASE_URL": "https://api-soporte.balanzashook.com.ar"
+}
