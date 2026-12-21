@@ -19,6 +19,7 @@ Result: `build/app/outputs/flutter-apk/app-production-release.apk`. It needs
 | Flavor | `development` (the default) | `production` (always asked for) |
 | Application id | `com.example.remote_control_device` | `ar.com.balanzashook.remotecontrol` |
 | Name on the tablet | DEV Asistencia remota | Asistencia remota |
+| Launcher icon | Balanzas Hook | the same ([Launcher icon and logo](#launcher-icon-and-logo)) |
 | Name in the accessibility settings | DEV Control remoto de asistencia | Control remoto de asistencia |
 | Build types | debug, profile, release | release only |
 | Signature | the machine's Android debug key | the private keystore of `android/key.properties` |
@@ -118,6 +119,103 @@ Expected:
 flavors. Those are development applications; the production one always has
 `production` in its file name.
 
+## Launcher icon and logo
+
+The corporate artwork is in `assets/`, as Balanzas Hook supplied it:
+
+| File | What it is | How it gets into the APK |
+| --- | --- | --- |
+| `assets/logo.png` | the logo of the activation form and of the main screen | a Flutter asset, the only one `pubspec.yaml` declares |
+| `assets/icon/icon.png` | the launcher icon of both applications | as Android resources made by `flutter_launcher_icons`; not as a Flutter asset, so it is not in the APK twice |
+
+### The icon
+
+Both flavors take it from `android/app/src/main/res`; neither `src/development`
+nor `src/production` has an icon of its own. In the launcher the two applications
+look the same, and their names tell them apart.
+
+The generator writes these files, and they are versioned:
+
+| Files | For |
+| --- | --- |
+| `mipmap-{mdpi,hdpi,xhdpi,xxhdpi,xxxhdpi}/ic_launcher.png`, 48 to 192 px | Android 7, and launchers without adaptive icons: the artwork as it is, square |
+| `drawable-{mdpi,…,xxxhdpi}/ic_launcher_foreground.png`, 108 to 432 px | the foreground layer of the adaptive icon |
+| `mipmap-anydpi-v26/ic_launcher.xml` | the adaptive icon, Android 8 and later |
+| `values/colors.xml` | `ic_launcher_background`, the background layer |
+
+From Android 8 each launcher cuts the icon to its own shape: circle, squircle,
+rounded square, teardrop. Of the 108 dp of the icon, only a circle of 66 dp in
+the middle is never cut. So:
+
+- the foreground is the artwork itself, and the background is the artwork's own
+  navy, `#161C44`: the edge between them cannot be seen;
+- the foreground is inset 12 % (`adaptive_icon_foreground_inset`). Without it the
+  lobes of the heart reach 39.6 dp from the centre, and a round mask cuts them; at
+  12 % they reach 30.1 dp. The generator's default, 16 %, would only make the
+  drawing smaller.
+
+There is no monochrome layer: with Android 13 themed icons on, the launcher shows
+this one in colour. A themed icon needs the drawing alone, white on transparent,
+which is another file.
+
+### Changing the artwork
+
+1. Replace `assets/icon/icon.png`, keeping its name: square, opaque, at least
+   432 px (the current one is 1254 px).
+2. If the new background is another colour, write it in
+   `adaptive_icon_background` in `pubspec.yaml`. If the drawing reaches further
+   out, work out the inset again. With `r` the distance from the centre to the
+   farthest point of the drawing, divided by the width of the image, it has to
+   hold that `r × 108 × (1 − 2 × inset) ≤ 33`.
+3. Generate the resources:
+
+   ```bash
+   dart run flutter_launcher_icons
+   ```
+
+4. `git status` should list only files under `android/app/src/main/res`. The
+   generator also rewrites the `android:icon` line of `AndroidManifest.xml` with
+   the value it already has: if the manifest shows up as modified, undo that
+   rather than commit it.
+5. `flutter test test/core/config/launcher_icon_files_test.dart`. It fails if a
+   size, the inset or the colour do not match `pubspec.yaml`, or if a flavor has
+   an icon of its own.
+6. Build, check the APK (below), look at the icon on a tablet, and raise
+   `versionCode` before handing it out ([Versions](#versions)).
+
+To change the logo, replace `assets/logo.png`, keeping its name; nothing is
+generated. `BrandLogo` fits it whole into a square of a fifth of the screen's
+shortest side, between 96 and 160 dp (155 dp on the T10A), so a logo of another
+shape is neither stretched nor cut. The current one has a transparent margin,
+which works as the space around it; a logo without one looks larger in the same
+square.
+
+The logo goes above the content in portrait and beside it in landscape
+(`BrandLogoLayout`). Beside, because a live assistance already fills most of a
+T10A turned sideways, and a logo on top would push *FINALIZAR ASISTENCIA* off the
+screen. `remote_session_panel_test.dart` holds that button on screen.
+
+### Checking the icon in an APK
+
+```bash
+aapt2 dump badging build/app/outputs/flutter-apk/app-production-release.apk
+aapt2 dump resources build/app/outputs/flutter-apk/app-production-release.apk | grep -A7 "mipmap/ic_launcher"
+```
+
+Expected: the application's name, and every `application-icon-*` pointing at one
+XML file, the adaptive icon. `mipmap/ic_launcher` has a PNG for each of the five
+densities and that XML for `anydpi-v26`.
+
+A release build shortens the paths of its resources (`res/BW.xml` instead of
+`res/mipmap-anydpi-v26/ic_launcher.xml`); the second command says which file is
+which. To see the inset:
+
+```bash
+aapt2 dump xmltree --file res/BW.xml build/app/outputs/flutter-apk/app-production-release.apk
+```
+
+aapt2 prints it as a fraction: `0.120000%` is 12 %.
+
 ## Versions
 
 `pubspec.yaml` holds both numbers:
@@ -201,3 +299,28 @@ Not done yet:
   The credential is encrypted with a Keystore key that never leaves the tablet, so a
   restored copy cannot be read. `flutter_secure_storage` is expected to clear it and
   the tablet to ask to be enrolled again. That was not tested.
+
+### Logo and launcher icon (Prompt 52)
+
+2026-12-21, Windows 11, Flutter 3.41.6, Android build tools 36.1.0:
+
+- `flutter analyze` with no issues, and the Dart suite: 2242 passed, 50 skipped;
+- both screens drawn in widget tests with the real Roboto font, at the T10A's size
+  (1200 × 1920 px at 248 dpi) in both orientations and on a phone. On the T10A,
+  *FINALIZAR ASISTENCIA* stays on screen in the tallest live state in both
+  orientations;
+- the adaptive icon put together from the generated files under a circle, a
+  squircle, a rounded square and a teardrop: none of them cuts the drawing;
+- development debug and production release built in the project. In both APKs the
+  ten icon images are pixel for pixel the generated ones, the inset is 12 % and the
+  background `#161C44`; of the two corporate files, only `logo.png` is in
+  `flutter_assets`. The production APK
+  is still `ar.com.balanzashook.remotecontrol`, signed with the certificate
+  `8268a22a…5dec8`;
+- the development APK on an emulator the size of the T10A (Android 37 beta, Pixel
+  Launcher): the icon in the app drawer and the dock, round and whole; the system
+  splash screen; the activation screen in both orientations, and with the keyboard
+  open in landscape.
+
+Not done: nothing was installed on the T10A, so the icon has not been seen in its
+launcher, nor the main screen on a real device.
