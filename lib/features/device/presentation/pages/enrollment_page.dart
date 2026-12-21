@@ -81,14 +81,8 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(
-                            'ASISTENCIA REMOTA',
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              letterSpacing: 2,
-                            ),
-                          ),
-                          const SizedBox(height: 32),
+                          const BrandTitle(),
+                          const SizedBox(height: 24),
                           Text(
                             'Activar dispositivo',
                             style: theme.textTheme.headlineSmall,

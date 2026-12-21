@@ -19,8 +19,6 @@ class ReadyPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -34,14 +32,8 @@ class ReadyPage extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(
-                      'ASISTENCIA REMOTA',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        letterSpacing: 2,
-                      ),
-                    ),
-                    const SizedBox(height: 32),
+                    const BrandTitle(),
+                    const SizedBox(height: 24),
                     _Field(label: 'Dispositivo', value: device.publicId),
                     const SizedBox(height: 20),
                     _Field(label: 'Nombre', value: device.name),

@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 
 /// The Balanzas Hook logo.
 ///
@@ -88,6 +88,47 @@ class BrandLogoLayout extends StatelessWidget {
         const BrandLogo(),
         const SizedBox(height: _gapBelow),
         child,
+      ],
+    );
+  }
+}
+
+/// The ASISTENCIA REMOTA heading of the screens that carry the logo: in the
+/// logo's navy, over a short bar of the orange of its ring.
+///
+/// The orange is a stroke and not a text colour: text in it, or on it, would
+/// not reach the contrast small text needs.
+class BrandTitle extends StatelessWidget {
+  const BrandTitle({super.key});
+
+  static const String text = 'ASISTENCIA REMOTA';
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          text,
+          textAlign: TextAlign.center,
+          style: theme.textTheme.titleMedium?.copyWith(
+            letterSpacing: 2,
+            color: theme.colorScheme.primary,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Center(
+          child: Container(
+            width: 40,
+            height: 3,
+            decoration: BoxDecoration(
+              color: theme.colorScheme.secondary,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+        ),
       ],
     );
   }
