@@ -190,6 +190,13 @@ shape is neither stretched nor cut. The current one has a transparent margin,
 which works as the space around it; a logo without one looks larger in the same
 square.
 
+The application's colours are the logo's (`lib/app/app_theme.dart`): its navy
+`#292A61` for buttons, fields and the title, the orange `#E9521D` of its ring only
+as a stroke under the title, and pure white screens. White because the logo has a
+white outline around the ring: on white it disappears, on any other background it
+shows as a halo. `test/app/app_theme_test.dart` checks those colours against the
+logo file, so a new logo with other colours fails there until the theme follows.
+
 The logo goes above the content in portrait and beside it in landscape
 (`BrandLogoLayout`). Beside, because a live assistance already fills most of a
 T10A turned sideways, and a logo on top would push *FINALIZAR ASISTENCIA* off the
@@ -304,7 +311,8 @@ Not done yet:
 
 2026-12-21, Windows 11, Flutter 3.41.6, Android build tools 36.1.0:
 
-- `flutter analyze` with no issues, and the Dart suite: 2242 passed, 50 skipped;
+- `flutter analyze` with no issues, and the Dart suite: 2244 passed, 50 skipped
+  (after the colours of the logo became the theme);
 - both screens drawn in widget tests with the real Roboto font, at the T10A's size
   (1200 × 1920 px at 248 dpi) in both orientations and on a phone. On the T10A,
   *FINALIZAR ASISTENCIA* stays on screen in the tallest live state in both
@@ -322,5 +330,7 @@ Not done yet:
   splash screen; the activation screen in both orientations, and with the keyboard
   open in landscape.
 
-Not done: nothing was installed on the T10A, so the icon has not been seen in its
-launcher, nor the main screen on a real device.
+Afterwards, at the user's request, the production APK with the logo's colours was
+installed over the one on the T10A with `adb install -r`: same id and certificate,
+the accessibility service still enabled and bound. How it looks there is for the
+user to check on the tablet.
