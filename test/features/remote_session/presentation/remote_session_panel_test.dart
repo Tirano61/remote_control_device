@@ -10,6 +10,7 @@ import 'package:remote_control_device/features/device/domain/usecases/load_devic
 import 'package:remote_control_device/features/device/domain/usecases/renew_device_token.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/realtime/device_realtime_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/pages/ready_page.dart';
+import 'package:remote_control_device/features/device/presentation/widgets/brand_logo.dart';
 import 'package:remote_control_device/features/remote_control/domain/remote_control_accessibility_client.dart';
 import 'package:remote_control_device/features/remote_control/presentation/bloc/remote_control_accessibility/remote_control_accessibility_bloc.dart';
 import 'package:remote_control_device/features/remote_control/presentation/widgets/remote_control_status.dart';
@@ -900,4 +901,45 @@ void main() {
     expect(find.byKey(RemoteSessionEndedPanel.retryButtonKey), findsNothing);
     expect(find.byKey(RemoteSessionPanel.closeButtonKey), findsNothing);
   });
+
+  // The T10A: 1200 x 1920 px at 248 dpi, below a 24 dp status bar and above a
+  // 48 dp navigation bar. The tallest live screen: an established connection
+  // (its screen line) and the accessibility service off (its button).
+  for (final (orientation, physicalSize) in [
+    ('portrait', const Size(1200, 1920)),
+    ('landscape', const Size(1920, 1200)),
+  ]) {
+    testWidgets('on a T10A in $orientation, the logo leaves FINALIZAR on '
+        'screen', (tester) async {
+      const pixelRatio = 1.55;
+      tester.view
+        ..physicalSize = physicalSize
+        ..devicePixelRatio = pixelRatio
+        ..padding = const FakeViewPadding(
+          top: 24 * pixelRatio,
+          bottom: 48 * pixelRatio,
+        );
+      addTearDown(tester.view.reset);
+
+      await pumpAccepted(tester);
+      remoteSessionRepository.currentResult = activeRemoteSession;
+      remoteSessionBloc.add(const RemoteSessionSyncRequested());
+      await settle(tester);
+      await establishPeerConnection(tester);
+      accessibility.pushStatus(RemoteControlAccessibilityStatus.unavailable);
+      await settle(tester);
+
+      expect(
+        find.byKey(RemoteSessionPanel.screenCaptureLineKey),
+        findsOneWidget,
+      );
+      expect(find.byKey(RemoteControlStatus.enableButtonKey), findsOneWidget);
+      expect(find.byType(BrandLogo), findsOneWidget);
+      final visibleBottom = physicalSize.height / pixelRatio - 48;
+      expect(
+        tester.getRect(find.byKey(RemoteSessionPanel.closeButtonKey)).bottom,
+        lessThanOrEqualTo(visibleBottom),
+      );
+    });
+  }
 }

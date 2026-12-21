@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:remote_control_device/app/app_theme.dart';
 
 /// What a build with unusable defines shows instead of the application.
 ///
@@ -16,9 +17,7 @@ class InvalidBuildConfigurationApp extends StatelessWidget {
     return MaterialApp(
       title: 'Asistencia remota',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF00629B)),
-      ),
+      theme: AppTheme.light(),
       home: Scaffold(
         body: SafeArea(
           child: Center(
