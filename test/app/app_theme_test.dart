@@ -9,15 +9,42 @@ import 'package:remote_control_device/features/device/presentation/widgets/brand
 /// The theme is the logo's: if the corporate logo changes, this is what says
 /// the colours have to be looked at again.
 void main() {
-  test('the screens are white, with the navy and the orange of the logo', () {
+  test('the screens are in the navy and the orange of the logo', () {
     final theme = AppTheme.light();
 
     expect(theme.colorScheme.primary, AppTheme.navy);
     expect(theme.colorScheme.onPrimary, Colors.white);
     expect(theme.colorScheme.secondary, AppTheme.orange);
-    expect(theme.colorScheme.surface, Colors.white);
-    expect(theme.scaffoldBackgroundColor, Colors.white);
+    expect(theme.colorScheme.surface, AppTheme.background);
+    expect(theme.scaffoldBackgroundColor, AppTheme.background);
   });
+
+  test(
+    'the background is light, yet the logo\'s white outline shows on it',
+    () {
+      double contrast(Color a, Color b) {
+        final (light, dark) = (a.computeLuminance(), b.computeLuminance());
+        return (light > dark)
+            ? (light + 0.05) / (dark + 0.05)
+            : (dark + 0.05) / (light + 0.05);
+      }
+
+      // The logo's navy at 10 % over white.
+      final tint = Color.alphaBlend(
+        AppTheme.navy.withValues(alpha: 0.10),
+        Colors.white,
+      );
+      expect(AppTheme.background.r, moreOrLessEquals(tint.r, epsilon: 1 / 255));
+      expect(AppTheme.background.g, moreOrLessEquals(tint.g, epsilon: 1 / 255));
+      expect(AppTheme.background.b, moreOrLessEquals(tint.b, epsilon: 1 / 255));
+
+      // The near-white Material derived before gave 1.05, and the outline was a
+      // faint halo; pure white gives 1, and it was gone.
+      expect(contrast(Colors.white, AppTheme.background), greaterThan(1.15));
+      // Navy text on it keeps far more than the 7:1 of WCAG AAA.
+      expect(contrast(AppTheme.navy, AppTheme.background), greaterThan(7));
+    },
+  );
 
   testWidgets('navy and orange are the logo\'s, and its outline is white', (
     tester,
@@ -49,12 +76,12 @@ void main() {
     expect(orange / opaque, greaterThan(0.05));
 
     // From the left edge, along the middle row: the first opaque pixel is
-    // white, the outline that a white background makes disappear.
+    // white, the outline the background has to let show.
     final row = height ~/ 2;
     final firstOpaque = List.generate(
       width,
       (x) => (row * width + x) * 4,
     ).firstWhere((offset) => rgba.getUint8(offset + 3) == 255);
-    expect(near(firstOpaque, AppTheme.background), isTrue);
+    expect(near(firstOpaque, Colors.white), isTrue);
   });
 }

@@ -10,12 +10,13 @@ abstract final class AppTheme {
   /// it does not reach the contrast small text needs.
   static const Color orange = Color(0xFFE9521D);
 
-  /// The logo's own white: the background of every screen.
+  /// The background of every screen: the logo's navy at 10 % over white.
   ///
-  /// The logo has a white outline around its orange ring. On a white screen
-  /// that outline is part of the background, which is why it is white and not
-  /// the tinted near-white Material would derive from the navy.
-  static const Color background = Colors.white;
+  /// The logo has a white outline around its orange ring. On white it
+  /// disappears, and on the near-white Material derives from the navy it shows
+  /// as a faint halo; this light grey is dark enough for it to read as a
+  /// border, and light enough for every text on it.
+  static const Color background = Color(0xFFEAEAEF);
 
   static ThemeData light() {
     final colorScheme = ColorScheme.fromSeed(
