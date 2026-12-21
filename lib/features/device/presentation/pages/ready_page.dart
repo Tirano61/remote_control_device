@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:remote_control_device/features/device/domain/entities/device_identity.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/realtime/device_realtime_bloc.dart';
+import 'package:remote_control_device/features/device/presentation/widgets/brand_logo.dart';
 import 'package:remote_control_device/features/remote_session/presentation/bloc/remote_session/remote_session_bloc.dart';
 import 'package:remote_control_device/features/remote_session/presentation/widgets/remote_session_panel.dart';
 import 'package:remote_control_device/features/support/presentation/widgets/support_panel.dart';
@@ -31,6 +32,8 @@ class ReadyPage extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  const BrandLogo(),
+                  const SizedBox(height: 8),
                   Text(
                     'ASISTENCIA REMOTA',
                     textAlign: TextAlign.center,

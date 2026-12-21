@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/enrollment/enrollment_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/session/device_session_bloc.dart';
+import 'package:remote_control_device/features/device/presentation/widgets/brand_logo.dart';
 import 'package:remote_control_device/features/device/presentation/widgets/failure_messages.dart';
 import 'package:remote_control_device/features/device/presentation/widgets/public_id_input_formatter.dart';
 
@@ -79,6 +80,8 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        const BrandLogo(),
+                        const SizedBox(height: 8),
                         Text(
                           'ASISTENCIA REMOTA',
                           textAlign: TextAlign.center,
