@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:remote_control_device/features/device/domain/entities/device_identity.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/realtime/device_realtime_bloc.dart';
+import 'package:remote_control_device/features/device/presentation/widgets/brand_logo.dart';
 import 'package:remote_control_device/features/remote_session/presentation/bloc/remote_session/remote_session_bloc.dart';
 import 'package:remote_control_device/features/remote_session/presentation/widgets/remote_session_panel.dart';
 import 'package:remote_control_device/features/support/presentation/widgets/support_panel.dart';
@@ -18,37 +19,32 @@ class ReadyPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
     return Scaffold(
       body: SafeArea(
         child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'ASISTENCIA REMOTA',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      letterSpacing: 2,
-                    ),
-                  ),
-                  const SizedBox(height: 32),
-                  _Field(label: 'Dispositivo', value: device.publicId),
-                  const SizedBox(height: 20),
-                  _Field(label: 'Nombre', value: device.name),
-                  const SizedBox(height: 20),
-                  const _ConnectionField(),
-                  const SizedBox(height: 28),
-                  const Divider(),
-                  const SizedBox(height: 20),
-                  const _AssistanceSection(),
-                ],
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: BrandLogoLayout(
+              child: ConstrainedBox(
+                // 420 wide with the padding, as before the logo.
+                constraints: const BoxConstraints(maxWidth: 420 - 2 * 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const BrandTitle(),
+                    const SizedBox(height: 24),
+                    _Field(label: 'Dispositivo', value: device.publicId),
+                    const SizedBox(height: 20),
+                    _Field(label: 'Nombre', value: device.name),
+                    const SizedBox(height: 20),
+                    const _ConnectionField(),
+                    const SizedBox(height: 28),
+                    const Divider(),
+                    const SizedBox(height: 20),
+                    const _AssistanceSection(),
+                  ],
+                ),
               ),
             ),
           ),

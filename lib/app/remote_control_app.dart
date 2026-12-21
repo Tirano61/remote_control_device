@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:remote_control_device/app/app_dependencies.dart';
+import 'package:remote_control_device/app/app_theme.dart';
 import 'package:remote_control_device/app/device_gate.dart';
 import 'package:remote_control_device/app/device_realtime_coordinator.dart';
 import 'package:remote_control_device/app/diagnostics_coordinator.dart';
@@ -239,9 +240,7 @@ class _RemoteControlAppState extends State<RemoteControlApp>
       child: MaterialApp(
         title: 'Asistencia remota',
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF00629B)),
-        ),
+        theme: AppTheme.light(),
         home: DeviceGate(dependencies: widget.dependencies),
       ),
     );
