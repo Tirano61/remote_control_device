@@ -72,102 +72,102 @@ class _EnrollmentPageState extends State<EnrollmentPage> {
             child: Center(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.all(24),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 420),
-                  child: Form(
-                    key: _formKey,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        const BrandLogo(),
-                        const SizedBox(height: 8),
-                        Text(
-                          'ASISTENCIA REMOTA',
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            letterSpacing: 2,
+                child: BrandLogoLayout(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 420),
+                    child: Form(
+                      key: _formKey,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            'ASISTENCIA REMOTA',
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              letterSpacing: 2,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 32),
-                        Text(
-                          'Activar dispositivo',
-                          style: theme.textTheme.headlineSmall,
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          widget.replacesStoredEnrollment
-                              ? 'Activar de nuevo reemplaza la activación '
-                                    'guardada en este dispositivo. Hacelo solo '
-                                    'si el técnico te dio un código nuevo.'
-                              : 'Ingresá el identificador del dispositivo y el '
-                                    'código de 6 dígitos que te indique el técnico.',
-                          style: theme.textTheme.bodyMedium,
-                        ),
-                        if (widget.replacesStoredEnrollment) ...[
+                          const SizedBox(height: 32),
+                          Text(
+                            'Activar dispositivo',
+                            style: theme.textTheme.headlineSmall,
+                          ),
                           const SizedBox(height: 8),
                           Text(
-                            'La activación actual se conserva hasta que la '
-                            'nueva se complete.',
-                            style: theme.textTheme.bodySmall,
+                            widget.replacesStoredEnrollment
+                                ? 'Activar de nuevo reemplaza la activación '
+                                      'guardada en este dispositivo. Hacelo solo '
+                                      'si el técnico te dio un código nuevo.'
+                                : 'Ingresá el identificador del dispositivo y el '
+                                      'código de 6 dígitos que te indique el técnico.',
+                            style: theme.textTheme.bodyMedium,
                           ),
-                        ],
-                        const SizedBox(height: 32),
-                        TextFormField(
-                          controller: _publicIdController,
-                          enabled: !isSubmitting,
-                          keyboardType: TextInputType.number,
-                          textInputAction: TextInputAction.next,
-                          inputFormatters: const [PublicIdInputFormatter()],
-                          decoration: const InputDecoration(
-                            labelText: 'Identificador del dispositivo',
-                            hintText: '384-729-142',
-                            border: OutlineInputBorder(),
-                          ),
-                          validator: _validatePublicId,
-                        ),
-                        const SizedBox(height: 16),
-                        TextFormField(
-                          controller: _codeController,
-                          enabled: !isSubmitting,
-                          keyboardType: TextInputType.number,
-                          textInputAction: TextInputAction.done,
-                          maxLength: _codeLength,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                            LengthLimitingTextInputFormatter(_codeLength),
+                          if (widget.replacesStoredEnrollment) ...[
+                            const SizedBox(height: 8),
+                            Text(
+                              'La activación actual se conserva hasta que la '
+                              'nueva se complete.',
+                              style: theme.textTheme.bodySmall,
+                            ),
                           ],
-                          decoration: const InputDecoration(
-                            labelText: 'Código de activación',
-                            hintText: '000000',
-                            border: OutlineInputBorder(),
+                          const SizedBox(height: 32),
+                          TextFormField(
+                            controller: _publicIdController,
+                            enabled: !isSubmitting,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.next,
+                            inputFormatters: const [PublicIdInputFormatter()],
+                            decoration: const InputDecoration(
+                              labelText: 'Identificador del dispositivo',
+                              hintText: '384-729-142',
+                              border: OutlineInputBorder(),
+                            ),
+                            validator: _validatePublicId,
                           ),
-                          validator: _validateCode,
-                          onFieldSubmitted: (_) => _submit(),
-                        ),
-                        const SizedBox(height: 8),
-                        if (state is EnrollmentFailure)
-                          _ErrorBanner(
-                            message: FailureMessages.forEnrollment(state.failure),
+                          const SizedBox(height: 16),
+                          TextFormField(
+                            controller: _codeController,
+                            enabled: !isSubmitting,
+                            keyboardType: TextInputType.number,
+                            textInputAction: TextInputAction.done,
+                            maxLength: _codeLength,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(_codeLength),
+                            ],
+                            decoration: const InputDecoration(
+                              labelText: 'Código de activación',
+                              hintText: '000000',
+                              border: OutlineInputBorder(),
+                            ),
+                            validator: _validateCode,
+                            onFieldSubmitted: (_) => _submit(),
                           ),
-                        const SizedBox(height: 16),
-                        FilledButton(
-                          onPressed: isSubmitting ? null : _submit,
-                          child: isSubmitting
-                              ? const SizedBox.square(
-                                  dimension: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Text('Activar'),
-                        ),
-                        if (widget.onCancel case final onCancel?) ...[
-                          const SizedBox(height: 12),
-                          TextButton(
-                            onPressed: isSubmitting ? null : onCancel,
-                            child: const Text('Cancelar'),
+                          const SizedBox(height: 8),
+                          if (state is EnrollmentFailure)
+                            _ErrorBanner(
+                              message: FailureMessages.forEnrollment(state.failure),
+                            ),
+                          const SizedBox(height: 16),
+                          FilledButton(
+                            onPressed: isSubmitting ? null : _submit,
+                            child: isSubmitting
+                                ? const SizedBox.square(
+                                    dimension: 20,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Text('Activar'),
                           ),
+                          if (widget.onCancel case final onCancel?) ...[
+                            const SizedBox(height: 12),
+                            TextButton(
+                              onPressed: isSubmitting ? null : onCancel,
+                              child: const Text('Cancelar'),
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
                   ),
                 ),

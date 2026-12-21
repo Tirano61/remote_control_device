@@ -24,34 +24,35 @@ class ReadyPage extends StatelessWidget {
     return Scaffold(
       body: SafeArea(
         child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const BrandLogo(),
-                  const SizedBox(height: 8),
-                  Text(
-                    'ASISTENCIA REMOTA',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      letterSpacing: 2,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: BrandLogoLayout(
+              child: ConstrainedBox(
+                // 420 wide with the padding, as before the logo.
+                constraints: const BoxConstraints(maxWidth: 420 - 2 * 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'ASISTENCIA REMOTA',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        letterSpacing: 2,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 32),
-                  _Field(label: 'Dispositivo', value: device.publicId),
-                  const SizedBox(height: 20),
-                  _Field(label: 'Nombre', value: device.name),
-                  const SizedBox(height: 20),
-                  const _ConnectionField(),
-                  const SizedBox(height: 28),
-                  const Divider(),
-                  const SizedBox(height: 20),
-                  const _AssistanceSection(),
-                ],
+                    const SizedBox(height: 32),
+                    _Field(label: 'Dispositivo', value: device.publicId),
+                    const SizedBox(height: 20),
+                    _Field(label: 'Nombre', value: device.name),
+                    const SizedBox(height: 20),
+                    const _ConnectionField(),
+                    const SizedBox(height: 28),
+                    const Divider(),
+                    const SizedBox(height: 20),
+                    const _AssistanceSection(),
+                  ],
+                ),
               ),
             ),
           ),

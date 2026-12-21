@@ -1,13 +1,14 @@
 import 'package:flutter/widgets.dart';
 
-/// The Balanzas Hook logo, on top of the activation form and of the main
-/// screen.
+/// The Balanzas Hook logo.
 ///
 /// The picture is always shown whole and with its own proportions: it is
 /// fitted inside a square with [BoxFit.contain], so a replacement of another
 /// shape would be letterboxed, never stretched or cut. The square is sized
 /// from the shortest side of the screen, which a rotation does not change, so
 /// the logo keeps its size between portrait and landscape.
+///
+/// Pages place it through [BrandLogoLayout].
 class BrandLogo extends StatelessWidget {
   const BrandLogo({super.key});
 
@@ -39,19 +40,55 @@ class BrandLogo extends StatelessWidget {
     final dimension = dimensionFor(MediaQuery.sizeOf(context));
     final pixelRatio = MediaQuery.devicePixelRatioOf(context);
 
-    // Centred: a stretching Column would otherwise widen the square.
-    return Center(
-      child: Image.asset(
-        assetName,
-        width: dimension,
-        height: dimension,
-        fit: BoxFit.contain,
-        // Decoded at the size it is drawn at rather than at the file's own,
-        // which is several times larger. Only the width is given, so the
-        // decoder keeps the proportions.
-        cacheWidth: (dimension * pixelRatio).round(),
-        semanticLabel: semanticLabel,
-      ),
+    return Image.asset(
+      assetName,
+      width: dimension,
+      height: dimension,
+      fit: BoxFit.contain,
+      // Decoded at the size it is drawn at rather than at the file's own,
+      // which is several times larger. Only the width is given, so the
+      // decoder keeps the proportions.
+      cacheWidth: (dimension * pixelRatio).round(),
+      semanticLabel: semanticLabel,
+    );
+  }
+}
+
+/// A page's [child] with the [BrandLogo]: above it on a screen taller than
+/// wide, beside it on one wider than tall.
+///
+/// Beside, because in landscape height is what a page is short of and width
+/// is spare. On a T10A turned sideways a live assistance already takes most of
+/// the height, and a logo on top would push FINALIZAR below the edge of the
+/// screen; beside it, the content keeps the height it had without the logo.
+class BrandLogoLayout extends StatelessWidget {
+  const BrandLogoLayout({required this.child, super.key});
+
+  /// The page's own content, constrained to its own width.
+  final Widget child;
+
+  static const double _gapBelow = 8;
+  static const double _gapBeside = 48;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.orientationOf(context) == Orientation.landscape) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const BrandLogo(),
+          const SizedBox(width: _gapBeside),
+          Flexible(child: child),
+        ],
+      );
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const BrandLogo(),
+        const SizedBox(height: _gapBelow),
+        child,
+      ],
     );
   }
 }

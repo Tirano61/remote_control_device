@@ -149,8 +149,9 @@ void main() {
     await tester.pump(Duration.zero);
   }
 
-  /// The logo is the corporate file, whole, undistorted, sized for [screen],
-  /// fully on screen and above the title.
+  /// The logo is the corporate file, whole, undistorted, sized for [screen]
+  /// and fully on screen: above the content in portrait, beside it in
+  /// landscape.
   void expectLogoOn(WidgetTester tester, _Screen screen) {
     expect(tester.takeException(), isNull, reason: 'layout of ${screen.name}');
     expect(logoImage, findsOneWidget);
@@ -176,10 +177,16 @@ void main() {
       logo,
       reason: 'the logo is cut on ${screen.name}',
     );
-    expect(
-      logo.bottom,
-      lessThanOrEqualTo(tester.getRect(find.text('ASISTENCIA REMOTA')).top),
-    );
+    // The title spans the content's width, at its top.
+    final title = tester.getRect(find.text('ASISTENCIA REMOTA'));
+    if (screen.logicalSize.width > screen.logicalSize.height) {
+      // Beside, where it takes none of the content's height.
+      expect(logo.right, lessThanOrEqualTo(title.left), reason: screen.name);
+      expect(logo.top, greaterThanOrEqualTo(title.top), reason: screen.name);
+    } else {
+      expect(logo.bottom, lessThanOrEqualTo(title.top), reason: screen.name);
+      expect(logo.center.dx, moreOrLessEquals(title.center.dx));
+    }
   }
 
   test('the logo is bundled, and the launcher artwork is not', () async {
