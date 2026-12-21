@@ -192,10 +192,11 @@ square.
 
 The application's colours are the logo's (`lib/app/app_theme.dart`): its navy
 `#292A61` for buttons, fields and the title, the orange `#E9521D` of its ring only
-as a stroke under the title, and pure white screens. White because the logo has a
-white outline around the ring: on white it disappears, on any other background it
-shows as a halo. `test/app/app_theme_test.dart` checks those colours against the
-logo file, so a new logo with other colours fails there until the theme follows.
+as a stroke under the title, and screens of `#EAEAEF`, that navy at 10 % over
+white. The logo has a white outline around the ring: on pure white it disappears,
+on a near-white it shows as a faint halo, and on this light grey it reads as a
+border. `test/app/app_theme_test.dart` checks those colours against the logo file,
+so a new logo with other colours fails there until the theme follows.
 
 The logo goes above the content in portrait and beside it in landscape
 (`BrandLogoLayout`). Beside, because a live assistance already fills most of a
@@ -311,7 +312,7 @@ Not done yet:
 
 2026-12-21, Windows 11, Flutter 3.41.6, Android build tools 36.1.0:
 
-- `flutter analyze` with no issues, and the Dart suite: 2244 passed, 50 skipped
+- `flutter analyze` with no issues, and the Dart suite: 2245 passed, 50 skipped
   (after the colours of the logo became the theme);
 - both screens drawn in widget tests with the real Roboto font, at the T10A's size
   (1200 × 1920 px at 248 dpi) in both orientations and on a phone. On the T10A,
