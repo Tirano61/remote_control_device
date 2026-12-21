@@ -63,6 +63,8 @@ dev_dependencies:
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
   bloc_test: ^10.0.0
+  # Generates the launcher icon (flutter_launcher_icons section below).
+  flutter_launcher_icons: ^0.14.4
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -110,3 +112,20 @@ flutter:
   #
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
+
+# The launcher icon of both flavors, made from assets/icon/icon.png into
+# android/app/src/main/res by `dart run flutter_launcher_icons`. The generated
+# files are versioned; run it again only when the artwork changes. See
+# docs/ANDROID_PRODUCTION_BUILD.md, "Launcher icon".
+flutter_launcher_icons:
+  image_path: "assets/icon/icon.png"
+  android: true
+  ios: false
+  # Android 8+: the same artwork as the foreground layer, over a background
+  # of its own navy blue, so the edge between the two cannot be seen.
+  adaptive_icon_foreground: "assets/icon/icon.png"
+  adaptive_icon_background: "#161C44"
+  # Shrinks the foreground until the whole drawing is inside the 66 dp circle
+  # every launcher mask keeps: at 0 its widest point is 39.6 dp from the
+  # centre, at 12 it is 30.1 dp. The default, 16, would make it smaller still.
+  adaptive_icon_foreground_inset: 12
