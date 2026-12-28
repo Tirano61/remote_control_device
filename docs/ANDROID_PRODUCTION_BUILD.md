@@ -264,12 +264,12 @@ aapt2 prints it as a fraction: `0.120000%` is 12 %.
 `pubspec.yaml` holds both numbers:
 
 ```yaml
-version: 1.1.0+2   # versionName 1.1.0, versionCode 2
+version: 1.2.0+3   # versionName 1.2.0, versionCode 3
 ```
 
 - `versionCode`, after the `+`, is what Android compares. **Raise it for every APK
   that is handed out**: Android does not install a lower one over a higher one.
-- `versionName` is for people: from `1.1.0+2`, `1.1.1+3` for a fix, `1.2.0+3` for new functionality.
+- `versionName` is for people: from `1.2.0+3`, `1.2.1+4` for a fix, `1.3.0+4` for new functionality.
 
 Change it in `pubspec.yaml` and commit it, rather than passing `--build-number`, so
 that each APK corresponds to a commit. The tablet reports both numbers to the
