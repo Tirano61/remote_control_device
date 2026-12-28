@@ -59,6 +59,10 @@ in seconds, with the reason, and leaves no APK.
 | `config/production.json` without `--flavor production` | refused: it would be a development application |
 | `--flavor production` with `--debug` or `--profile` | that build does not exist. Flutter explains it badly: it asks for a `--flavor` |
 
+Every APK, development included, is also refused if the Balanzas Hook packages it
+checks, the ones it declares in `<queries>` and the backend's catalog do not match:
+[APPLICATION_INVENTORY.md](applications/APPLICATION_INVENTORY.md#what-catches-a-difference).
+
 There is no fallback to the debug signature: the flavor decides the signature, and
 production only knows the private one.
 
@@ -229,12 +233,12 @@ aapt2 prints it as a fraction: `0.120000%` is 12 %.
 `pubspec.yaml` holds both numbers:
 
 ```yaml
-version: 1.0.0+1   # versionName 1.0.0, versionCode 1
+version: 1.1.0+2   # versionName 1.1.0, versionCode 2
 ```
 
 - `versionCode`, after the `+`, is what Android compares. **Raise it for every APK
   that is handed out**: Android does not install a lower one over a higher one.
-- `versionName` is for people: `1.0.1+2` for a fix, `1.1.0+3` for new functionality.
+- `versionName` is for people: from `1.1.0+2`, `1.1.1+3` for a fix, `1.2.0+3` for new functionality.
 
 Change it in `pubspec.yaml` and commit it, rather than passing `--build-number`, so
 that each APK corresponds to a commit. The tablet reports both numbers to the

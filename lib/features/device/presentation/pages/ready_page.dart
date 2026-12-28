@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:remote_control_device/features/application_inventory/presentation/application_inventory_notice.dart';
 import 'package:remote_control_device/features/device/domain/entities/device_identity.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/realtime/device_realtime_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/widgets/brand_logo.dart';
@@ -24,26 +25,28 @@ class ReadyPage extends StatelessWidget {
         child: Center(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: BrandLogoLayout(
-              child: ConstrainedBox(
-                // 420 wide with the padding, as before the logo.
-                constraints: const BoxConstraints(maxWidth: 420 - 2 * 24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const BrandTitle(),
-                    const SizedBox(height: 24),
-                    _Field(label: 'Dispositivo', value: device.publicId),
-                    const SizedBox(height: 20),
-                    _Field(label: 'Nombre', value: device.name),
-                    const SizedBox(height: 20),
-                    const _ConnectionField(),
-                    const SizedBox(height: 28),
-                    const Divider(),
-                    const SizedBox(height: 20),
-                    const _AssistanceSection(),
-                  ],
+            child: ApplicationInventoryNoticeBelow(
+              child: BrandLogoLayout(
+                child: ConstrainedBox(
+                  // 420 wide with the padding, as before the logo.
+                  constraints: const BoxConstraints(maxWidth: 420 - 2 * 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const BrandTitle(),
+                      const SizedBox(height: 24),
+                      _Field(label: 'Dispositivo', value: device.publicId),
+                      const SizedBox(height: 20),
+                      _Field(label: 'Nombre', value: device.name),
+                      const SizedBox(height: 20),
+                      const _ConnectionField(),
+                      const SizedBox(height: 28),
+                      const Divider(),
+                      const SizedBox(height: 20),
+                      const _AssistanceSection(),
+                    ],
+                  ),
                 ),
               ),
             ),

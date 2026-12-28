@@ -2557,3 +2557,42 @@ assistance.
 * **A plain sync without a candidate** (the socket coming back on Idle, the
   request reaching ACCEPTED) that fails is still not repeated: with nothing
   named there is nothing bounded to pursue; the next cue reads again.
+
+## Back on the first screen (1.1.0)
+
+Back with nothing to go back to destroyed `MainActivity`. The Flutter engine goes with
+it, and so do the socket, the peer connection and the capture: one Back, the user's or
+a remote `back`, cut the assistance. The process stayed alive and nothing crashed.
+
+It depended on the route Back took. Test copies of the application on the T10A
+(Android 16), without and with the fix:
+
+| | Before | Now |
+| --- | --- | --- |
+| Android 16 route, opened from the launcher icon | background | background |
+| Android 16 route, opened by something else (`adb` here) | destroyed | background |
+| Older route, however it was opened | destroyed | background |
+
+- **Older route.** Back goes to Flutter, whose `SystemNavigator.pop` calls `finish()`.
+  It is the default up to Android 15. It was reproduced on the T10A with
+  `enableOnBackInvokedCallback="false"` in the copy's manifest, not on an older Android.
+- **Android 16 route.** With target SDK 36 this activity's Back no longer goes through
+  Flutter. Android sends an application opened from its icon to the background, and
+  otherwise calls `finishAfterTransition()`.
+
+Version 1.0.0 (1) has the defect: it does not have the fix.
+
+`MainActivity` overrides `popSystemNavigator` and `finishAfterTransition` with
+`moveTaskToBack(true)`, what Android does since version 12 with an application opened
+from its icon. Not chosen: catching every Back, which would lose Android 16's
+back-to-home animation, and ignoring Back during an assistance, which is not what Back
+does. The second override relies on what Android calls, which its documentation does not
+promise: if that changes, the old behaviour returns for that route only.
+
+Seen in a live session on the T10A, with the application opened through `adb`, the case
+that failed: four remote `back` with a session `ACTIVE`. The application went to the
+background each time; the connection, the video and the control channel went on.
+
+There is no automated test: it takes a real activity. To repeat it, open the application
+with `adb shell am start -n`, press Back and look for `MainActivity` in
+`dumpsys activity activities`. Not verified: a tablet with Android 15 or earlier.

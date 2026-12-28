@@ -21,6 +21,9 @@ How the device holds and ends a remote session — including why FINALIZAR
 ASISTENCIA is irreversible on the tablet even when the server cannot be reached —
 is in [docs/remote_session/LIFECYCLE.md](docs/remote_session/LIFECYCLE.md).
 
+Which Balanzas Hook applications the tablet reports as installed, how to add one,
+and what is sent: [docs/applications/APPLICATION_INVENTORY.md](docs/applications/APPLICATION_INVENTORY.md).
+
 ## Development and production
 
 Two Android flavors, which are two applications that can live on the same tablet:
