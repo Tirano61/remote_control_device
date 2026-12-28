@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:remote_control_device/core/session/device_token_store.dart';
+import 'package:remote_control_device/features/application_inventory/presentation/application_inventory_notice.dart';
 import 'package:remote_control_device/features/device/domain/usecases/authenticate_device.dart';
 import 'package:remote_control_device/features/device/domain/usecases/enroll_device.dart';
 import 'package:remote_control_device/features/device/domain/usecases/load_device_credentials.dart';
@@ -268,5 +269,21 @@ void main() {
         );
       }
     });
+  });
+
+  testWidgets('the notice about the applications that are checked is whole on '
+      'a T10A, in both screens and orientations', (tester) async {
+    final notice = find.text(ApplicationInventoryNotice.text);
+    for (final screen in [_t10aPortrait, _t10aLandscape]) {
+      for (final pump in [pumpEnrollmentPage, pumpReadyPage]) {
+        screen.applyTo(tester);
+        await pump(tester);
+        expect(
+          screen.visibleArea.intersect(tester.getRect(notice)),
+          tester.getRect(notice),
+          reason: screen.name,
+        );
+      }
+    }
   });
 }

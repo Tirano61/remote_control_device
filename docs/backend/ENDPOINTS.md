@@ -29,7 +29,10 @@ the root of the HTTP server:
 http://<host>:<port>/auth/login
 ```
 
-The port comes from `PORT` and defaults to `3000`. The server binds to `0.0.0.0`.
+The port comes from `PORT` and defaults to `3000`. The address comes from
+`LISTEN_ADDRESS` and defaults to `0.0.0.0`, or to `127.0.0.1` with
+`NODE_ENV=production`, behind a reverse proxy that serves HTTPS:
+[GITHUB_ACTIONS_DEPLOYMENT.md](GITHUB_ACTIONS_DEPLOYMENT.md).
 
 ### Content type
 
@@ -61,7 +64,11 @@ A User JWT also stops being valid before it expires when an `admin` deactivates
 or reactivates the account (`PATCH /auth/users/:id`): every token issued before
 that change is rejected with `401` from then on, **even after the account is
 active again**. The user has to log in again. Clients do not need to read
-anything from the token for this; they only see `401`.
+anything from the token for this; they only see `401`. The same happens when an
+`admin` sets a new password for the account (`PATCH /auth/users/:id/password`,
+the admin's own account included), to an administrator whose password is
+reset from the console (`npm run reset:admin-password`), and to an account an
+`admin` deletes (`DELETE /auth/users/:id`), for good.
 
 ### Roles
 
@@ -81,10 +88,31 @@ of an account created without an explicit `roles` array.
 Accounts are created only by an `admin` through `POST /auth/register`. There is
 no public self-registration, and no endpoint changes the roles of an account
 that already exists. An `admin` can deactivate and reactivate an account through
-`PATCH /auth/users/:id`; deactivating it revokes its access immediately.
+`PATCH /auth/users/:id`; deactivating it revokes its access immediately. An
+`admin` can also set a new password for any account through
+`PATCH /auth/users/:id/password`, which revokes everything the account obtained
+with the previous one, and delete an account other than their own through
+`DELETE /auth/users/:id`.
 
 A route documented as `User JWT — roles: admin, tecnico` accepts a token whose
-user holds **at least one** of those roles.
+user holds **at least one** of those roles. One documented as `role: admin` refuses a
+`tecnico` with `403`, before looking at the body or at whether the resource exists.
+
+| User JWT | `admin` | `tecnico` | `sales`, `user` |
+|---|---|---|---|
+| `GET /auth/check-status` | yes | yes | yes |
+| `POST /auth/register`, `GET /auth/users`, `PATCH /auth/users/:id`, `PATCH /auth/users/:id/password`, `DELETE /auth/users/:id` | yes | 403 | 403 |
+| `POST /devices`, `PATCH /devices/:id`, `POST /devices/:id/enrollment`, `DELETE /devices/:id` | yes | 403 | 403 |
+| `GET /devices`, `GET /devices/:id`, `GET /devices/:id/applications` | yes | yes | 403 |
+| Support requests, remote sessions, history, ice-config (Web) | yes | yes | 403 |
+
+A Device JWT gets `401` in all of them.
+
+**Changed in Backend Prompt 50.** Creating, editing (enabling and disabling included)
+and enrolling devices used to accept `tecnico`; now they are `admin` only. Nothing
+else changed for a `tecnico`: they read every device and assist exactly as before. A
+client that offered those operations to technicians has to stop offering them, and
+treat the `403` as what it is: the session is still valid.
 
 Holding `admin` does **not** bypass ownership rules. Where an endpoint is
 ownership-scoped (remote sessions, for example), an `admin` still has to be the
@@ -106,7 +134,7 @@ A global `ValidationPipe` runs with `whitelist: true` and
   `ParseUUIDPipe`, so a non-UUID value returns `400` before the handler runs;
 * the same applies to query strings: an undocumented query parameter makes a
   request with a query DTO (`GET /support-requests`,
-  `GET /remote-sessions/history`) fail with `400`.
+  `GET /remote-sessions/history`, `GET /auth/users`) fail with `400`.
 
 ### Common errors
 
@@ -119,9 +147,13 @@ A global `ValidationPipe` runs with `whitelist: true` and
       must not confirm that somebody else's resource exists.
 409 — The resource exists and belongs to the caller, but its current state
       does not allow the requested transition.
-429 — Rate limit reached, always with a code (POST /device/diagnostics and the
-      two ice-config endpoints).
+429 — Rate limit reached. With a code in the endpoints that document one: the
+      three public ones that check a secret, PATCH /auth/users/:id/password,
+      POST /device/diagnostics, PUT /device/applications and the two
+      ice-config endpoints. Without a code it comes from the reverse proxy,
+      which has its own limits: treat it as a transient failure of any request.
 500 — Unexpected server error.
+503 — Only GET /health/ready: this instance cannot serve requests yet.
 ```
 
 Clients must branch on the **HTTP status code**, not on the `message` string.
@@ -136,25 +168,61 @@ it does, that `code` is part of the contract and clients may branch on it.
 
 ```text
 code                         status  endpoint
+AUTH_RATE_LIMITED            429     POST /auth/login
+                                     POST /device-auth/login
+                                     POST /device-enrollment/activate
+                                     PATCH /auth/users/:id/password
 DEVICE_CREDENTIAL_REJECTED   401     POST /device-auth/login
+USER_EMAIL_TAKEN             400     POST /auth/register
+USER_NOT_FOUND               404     PATCH /auth/users/:id
+                                     PATCH /auth/users/:id/password
+                                     DELETE /auth/users/:id
 USER_SELF_DEACTIVATION       409     PATCH /auth/users/:id
+USER_SELF_DELETION           409     DELETE /auth/users/:id
+LAST_ACTIVE_ADMIN            409     DELETE /auth/users/:id
+                                     PATCH /auth/users/:id
+LAST_USER                    409     DELETE /auth/users/:id
 USER_REVOCATION_INCOMPLETE   500     PATCH /auth/users/:id
+                                     PATCH /auth/users/:id/password
+                                     DELETE /auth/users/:id
+DEVICE_NOT_FOUND             404     GET /devices/:id
+                                     GET /devices/:id/applications
+                                     PATCH /devices/:id
+                                     POST /devices/:id/enrollment
+                                     DELETE /devices/:id
+DEVICE_ACTIVE_ASSISTANCE     409     DELETE /devices/:id
+DEVICE_REVOCATION_INCOMPLETE 500     DELETE /devices/:id
 REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN
                              403     GET /remote-sessions/history
 DEVICE_DIAGNOSTICS_RATE_LIMITED
                              429     POST /device/diagnostics
+DEVICE_APPLICATIONS_UNKNOWN_PACKAGE
+                             400     PUT /device/applications
+DEVICE_APPLICATIONS_RATE_LIMITED
+                             429     PUT /device/applications
 ICE_CONFIG_RATE_LIMITED      429     GET /remote-sessions/:id/ice-config
                                      GET /device/remote-sessions/:id/ice-config
 ```
 
 These are the only application error codes the REST API emits today. Every
-other error response has no `code` field. `USER_SELF_DEACTIVATION` and
+other error response has no `code` field. `AUTH_RATE_LIMITED` is explained in
+[Public endpoints and attempts](#public-endpoints-and-attempts);
+`USER_EMAIL_TAKEN` in [POST /auth/register](#post-authregister);
+`USER_SELF_DEACTIVATION` and
 `USER_REVOCATION_INCOMPLETE` are explained in
 [PATCH /auth/users/:id](#patch-authusersid);
+what `AUTH_RATE_LIMITED` and `USER_REVOCATION_INCOMPLETE` mean in
+[PATCH /auth/users/:id/password](#patch-authusersidpassword);
+`USER_NOT_FOUND`, `USER_SELF_DELETION`, `LAST_ACTIVE_ADMIN` and `LAST_USER` in
+[DELETE /auth/users/:id](#delete-authusersid);
+`DEVICE_NOT_FOUND`, `DEVICE_ACTIVE_ASSISTANCE` and `DEVICE_REVOCATION_INCOMPLETE` in
+[DELETE /devices/:id](#delete-devicesid);
 `REMOTE_SESSION_HISTORY_TECHNICIAN_FORBIDDEN` in
 [GET /remote-sessions/history](#get-remote-sessionshistory);
 `DEVICE_DIAGNOSTICS_RATE_LIMITED` in
 [POST /device/diagnostics](#post-devicediagnostics);
+`DEVICE_APPLICATIONS_UNKNOWN_PACKAGE` and `DEVICE_APPLICATIONS_RATE_LIMITED` in
+[PUT /device/applications](#put-deviceapplications);
 `ICE_CONFIG_RATE_LIMITED` in
 [GET /remote-sessions/:id/ice-config](#get-remote-sessionsidice-config).
 
@@ -177,6 +245,82 @@ HTTP response can forge the body too. How much it is worth depends on the
 transport, not on this backend: only a TLS connection with a validated
 certificate rules out a third party producing it.
 
+### Public endpoints and attempts
+
+Only these routes work without a token. Every other one answers `401`.
+
+```text
+POST /auth/login                  10 attempts in a row, then 10 per minute
+POST /device-auth/login           60 attempts in a row, then 60 per minute
+POST /device-enrollment/activate  10 attempts in a row, then 10 per minute
+GET  /health, GET /health/ready   no limit
+```
+
+Attempts are counted per **source address** and per endpoint, whatever their result:
+successful ones and `400` count too. Everybody behind the same Internet connection
+shares them, which is why the limit of the tablets is wider: after a power cut, all
+those of one customer log in at once.
+
+Over the limit the answer is `429` and **nothing was checked**: it says nothing about
+the credentials, and it never replaces `DEVICE_CREDENTIAL_REJECTED`.
+
+```json
+{
+  "statusCode": 429,
+  "code": "AUTH_RATE_LIMITED",
+  "message": "Too many attempts",
+  "error": "Too Many Requests",
+  "retryAfterSeconds": 6
+}
+```
+
+`retryAfterSeconds` is an integer `>= 1`: when the next attempt will be accepted.
+There is no `Retry-After` header. Waiting is enough, there is nothing to unlock. The
+count lives in memory: restarting the backend clears it.
+
+One authenticated endpoint has the same limit and the same `429` body:
+
+```text
+PATCH /auth/users/:id/password    10 attempts in a row, then 10 per minute
+```
+
+There only the requests of an authenticated `admin` are counted (see
+[PATCH /auth/users/:id/password](#patch-authusersidpassword)).
+
+---
+
+# Health — Operations
+
+For whoever runs the backend: the deployment, systemd, a monitor. Flutter clients
+do not need them. Public: no header. They never return the version, the
+configuration or the reason of a failure.
+
+## GET /health
+
+The process answers HTTP. It checks nothing else, so it answers `200` with
+PostgreSQL down.
+
+```json
+{ "status": "ok" }
+```
+
+## GET /health/ready
+
+This instance can also serve requests: PostgreSQL answers within 3 s and has every
+column this version uses. Extra columns are accepted.
+
+Response `200`:
+
+```json
+{ "status": "ready" }
+```
+
+Response `503`: it cannot. The body is the NestJS default and carries no `code`. The
+reason is only in the server log.
+
+Each request runs one query (simultaneous requests share it). The reverse proxy of
+the deployment does not publish this route.
+
 ---
 
 # Authentication — Web
@@ -186,7 +330,7 @@ Technician/user identity. Never used by the tablet.
 ## POST /auth/register
 
 ```text
-CLIENT: administrative
+CLIENT: administrative (remote_control_web, admin only)
 ```
 
 Authentication:
@@ -212,7 +356,7 @@ Request:
 
 | Field | Type | Required | Constraints |
 |---|---|---|---|
-| `email` | string | yes | valid email |
+| `email` | string | yes | valid email, without spaces around it. Stored, and returned, in lower case |
 | `password` | string | yes | 6–50 chars, must contain an uppercase letter, a lowercase letter, and a digit or symbol |
 | `fullName` | string | yes | min length 1 |
 | `roles` | string[] | no | non-empty array; every element must be a `ValidRoles` value (`admin`, `tecnico`, `sales`, `user`) |
@@ -236,31 +380,43 @@ Response 201:
 
 ```json
 {
+  "id": "550e8400-e29b-41d4-a716-446655440000",
   "email": "tecnico@example.com",
   "fullName": "Ana Torres",
-  "id": "550e8400-e29b-41d4-a716-446655440000",
-  "isActive": true,
   "roles": ["tecnico"],
-  "created_at": "2026-03-11T09:14:02.000Z",
-  "updated_at": "2026-03-11T09:14:02.000Z",
-  "token": "<user jwt>"
+  "isActive": true
 }
 ```
 
-`password` is never returned.
+Exactly those five fields: the same object as an item of `GET /auth/users` and the
+answer of `PATCH /auth/users/:id`.
 
-The `token` in this response belongs to the **created** user, not to the admin
-who made the call. The admin's own session is unaffected and the web app must
-keep using its own token.
+There is **no token**, and no `password`. Creating an account does not sign anybody
+in: the new user gets their token from `POST /auth/login`, with their email and
+password, and the session of the admin who made the call is unaffected.
+
+**Changed in Backend Prompt 50.** This response used to carry `token` — a working JWT
+of the created account, in the hands of the admin — `created_at` and `updated_at`.
 
 Errors:
 
 ```text
-400 — Validation failed (unknown role included), or the email is already
-      registered.
+400 — code USER_EMAIL_TAKEN: there is already an account with that email, active
+      or not, whatever its upper and lower case. Nothing is written.
+400 — without a code: validation failed (unknown role included). The `message`
+      array says which rules, in English; it is not part of the contract.
 401 — Token missing, invalid or expired; user no longer exists; user is inactive.
 403 — Authenticated, but the user does not hold the admin role.
 500 — Unexpected error.
+```
+
+```json
+{
+  "statusCode": 400,
+  "code": "USER_EMAIL_TAKEN",
+  "message": "There is already an account with that email",
+  "error": "Bad Request"
+}
 ```
 
 Notes:
@@ -278,8 +434,20 @@ if the database holds no administrator yet. It never promotes an existing
 account. Details in `postman/README.md`. No HTTP endpoint takes part in this and
 the Flutter clients are not involved.
 
-Deactivating and reactivating an account is `PATCH /auth/users/:id`. Changing
-the roles of an existing account, or deleting it, is not exposed through the API.
+That command is for development. The production database has its own,
+`npm run bootstrap:admin:production`, with the same result (one active account
+with the role `admin`, only if there is none) and a password of 10 to 50
+characters, asked in the terminal: `docs/PRODUCTION_ENVIRONMENT.md`.
+
+Listing the accounts is `GET /auth/users`; deactivating and reactivating one is
+`PATCH /auth/users/:id`; giving one a new password is
+`PATCH /auth/users/:id/password`; deleting one is `DELETE /auth/users/:id`.
+Changing the roles, email or name of an existing account is not exposed through the
+API: a wrong email or role is corrected by deleting the account and creating it again.
+
+The email of a **deleted** account is free: registering it again answers `201` and
+creates a new account (another `id`, nothing inherited). `USER_EMAIL_TAKEN` only counts
+accounts that are not deleted.
 
 ## POST /auth/login
 
@@ -330,14 +498,27 @@ Errors:
 ```text
 400 — Validation failed.
 401 — Credentials are not valid, or the user exists but is inactive.
+429 — code AUTH_RATE_LIMITED: too many attempts from this address. See
+      Public endpoints and attempts.
 ```
 
 Notes:
 An inactive user cannot log in. Wrong password and unknown email answer the
-same `401`.
+same `401`, and take the same time. The email of a deleted account answers that
+same `401`; if a new account was created with that email, it is the one that logs
+in.
+
+`email` is compared exactly, and it is stored in lower case: written with upper case
+it answers `401`. Clients should send it in lower case.
 
 After an `admin` reactivates an account, logging in again is the only way back:
 tokens issued before the deactivation stay invalid.
+
+After an `admin` sets a new password (`PATCH /auth/users/:id/password`), the
+previous password answers `401` and the new one logs in. A login that was already
+being processed when the change was confirmed, and had read the previous
+password, may still answer `200`: its token belongs to the previous generation
+and its first use answers `401`. The client then logs in again.
 
 ## GET /auth/check-status
 
@@ -376,7 +557,8 @@ Errors:
 ```text
 401 — Token missing, invalid or expired; user no longer exists; user is inactive;
       or the token was issued before the account was deactivated or
-      reactivated (even if it is active again now).
+      reactivated (even if it is active again now), or before its password
+      was changed.
 ```
 
 Notes:
@@ -385,7 +567,94 @@ replace the stored token with it.
 
 A token issued before a deactivation cannot be renewed here, neither while the
 account is inactive nor after it is reactivated: the web app must send the user
-back to the login screen on `401`.
+back to the login screen on `401`. The same holds for a token issued before a
+password change: renewing it is not a way to keep a session the change revoked.
+A renewal that was already being processed when the change was confirmed may
+answer `200`, but the token it returns is of the previous generation and answers
+`401` on its first use.
+
+## GET /auth/users
+
+```text
+CLIENT: remote_control_web, admin only
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+The registered accounts, filtered, sorted and paginated by PostgreSQL. Active and
+inactive ones, the caller included. Deleted accounts (`DELETE /auth/users/:id`) are
+never listed, and `total` does not count them.
+
+Query params (all optional, combined with AND):
+
+| Param | Type | Default | Constraints |
+|---|---|---|---|
+| `page` | integer | `1` | 1–10000 |
+| `limit` | integer | `20` | 1–100 |
+| `role` | string | — | `admin`, `tecnico`, `sales` or `user`: accounts holding that role, alone or with others |
+| `isActive` | boolean | — | exactly `true` or `false`. Omitted: both |
+| `search` | string | — | 1–100 characters, after trimming. Part of `fullName` **or** of `email` |
+
+`search` ignores case and accents: `jose` finds *José*. `%` and `_` are ordinary
+characters. To not filter, omit the parameter: an empty one is `400`.
+
+Examples:
+
+```text
+GET /auth/users
+GET /auth/users?role=tecnico&isActive=true
+GET /auth/users?search=torres&page=2&limit=50
+```
+
+Response 200:
+
+```json
+{
+  "items": [
+    {
+      "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+      "email": "tecnico@example.com",
+      "fullName": "Técnico de soporte",
+      "roles": ["tecnico"],
+      "isActive": true
+    }
+  ],
+  "page": 1,
+  "limit": 20,
+  "total": 1,
+  "totalPages": 1
+}
+```
+
+Each item has exactly those five fields, the same object `PATCH /auth/users/:id`
+returns. `page`, `limit`, `total` and `totalPages` mean the same as in
+[GET /remote-sessions/history](#get-remote-sessionshistory): `total` counts the
+accounts matching the filters, and `totalPages` is `0` when there are none. A page
+beyond the last one is `200` with `items: []` and the real `total`.
+
+Errors:
+
+```text
+400 — Invalid query: page or limit not an integer or out of range; unknown role;
+      isActive other than true/false; search empty, too long or with a null
+      character; a repeated or undocumented parameter.
+401 — Not authenticated. A Device JWT is never accepted here.
+403 — Authenticated without the admin role.
+```
+
+Notes:
+Order: `fullName` ascending, ignoring case and accents, then `id`. The second key
+keeps two people with the same name in the same order on every request. The client
+cannot change the order.
+
+The page and the `total` of one response come from the same database snapshot. Between
+two requests accounts can be created, so a later page can shift.
+
+Never returned, and not even read from the database: the password or its hash, and
+`tokenVersion`. There are no tokens, dates or internal data either. There is no
+endpoint for a single account: the one `PATCH` returns is the updated item.
 
 ## PATCH /auth/users/:id
 
@@ -402,7 +671,8 @@ Deactivates or reactivates a user account. Deactivating a technician is a
 every form of access (see Notes).
 
 This is not a user management API: `isActive` is the only field that can be
-changed.
+changed here. The password has its own endpoint,
+[PATCH /auth/users/:id/password](#patch-authusersidpassword).
 
 Path params:
 
@@ -449,9 +719,12 @@ Errors:
       superseded) while the request was being processed.
 403 — Authenticated without the admin role (tecnico, sales, user). Also if the
       caller lost the admin role while the request was being processed.
-404 — User not found.
+404 — code USER_NOT_FOUND: user not found, or deleted (a deleted account is
+      never reactivated).
 409 — code USER_SELF_DEACTIVATION: an admin tried to deactivate their own
       account. Nothing is applied.
+409 — code LAST_ACTIVE_ADMIN: deactivating that administrator would leave no
+      active administrator. Nothing is applied. Defensive: see below.
 500 — The database failed: nothing was applied (the account keeps its state,
       no session was closed, no connection was cut). Retrying is safe.
 500 — code USER_REVOCATION_INCOMPLETE: the change WAS saved and the live
@@ -503,7 +776,12 @@ reactivate an account that is already active               200, nothing happens
 Because nobody can deactivate themselves and the caller must be an active
 `admin` (checked with its row locked), there is always at least one active
 `admin`: two admins deactivating each other at the same time end with one
-`200` and one `401`.
+`200` and one `401`. The backend also counts the remaining active administrators
+before deactivating one (`409 LAST_ACTIVE_ADMIN`), which those two rules make
+unreachable today; deactivations and deletions of users take the same lock first,
+so they never run at the same time and that count cannot go stale. The body of
+`LAST_ACTIVE_ADMIN` and of `USER_NOT_FOUND` is in
+[DELETE /auth/users/:id](#delete-authusersid).
 
 Reactivation (`isActive: true` on an inactive account) also advances the token
 generation, so **no token issued before the deactivation works again**. The
@@ -520,23 +798,406 @@ same way; such an account simply has no sessions or `/technicians` sockets.
 Every change is logged on the server with the ids of the account, of the admin
 and of the closed sessions (no emails, tokens or passwords).
 
+## PATCH /auth/users/:id/password
+
+```text
+CLIENT: administrative (remote_control_web, admin only)
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+Sets a new password for a user account: a technician, another administrator, the
+calling administrator's own account, or an inactive account. The admin token is
+all it takes: neither the account's previous password nor the administrator's own
+password is asked for.
+
+It is also a **revocation**, like a deactivation: when the request answers `204`,
+everything the account obtained with the previous password (tokens, sockets, its
+live remote session) is already invalid. The account stays active, or inactive,
+exactly as it was.
+
+Only the password changes: `email`, `fullName`, `roles` and `isActive` are never
+modified here.
+
+Path params:
+
+```text
+id — user UUID. Any account, the caller's own included.
+```
+
+Request:
+
+```json
+{
+  "newPassword": "NuevaClave2026"
+}
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `newPassword` | string | yes | 10–50 chars, must contain an uppercase letter, a lowercase letter, and a digit or symbol |
+
+`newPassword` follows the pattern of `POST /auth/register` and `POST /auth/login`,
+with a minimum of 10 characters instead of 6. That minimum applies to this endpoint
+only: register and login still take 6 to 50, so an account whose current password
+is shorter keeps logging in. A password set here always satisfies the login rules.
+
+`newPassword` is the only property accepted. Any other one fails the whole request
+with `400` (`forbidNonWhitelisted`), and so does a body that is not a JSON object.
+That includes `adminPassword` and `currentPassword`: no password other than the new
+one is sent. The same for `email`, `roles`, `isActive`, `password` or an actor or
+user id. The administrator is always the owner of the token, and the account is
+always the one in the path.
+
+Response 204:
+No body. No token, no password, no hash and no account data.
+
+Errors, in the order they are checked:
+
+```text
+401 — Not authenticated: token missing, invalid, expired or superseded. A
+      Device JWT is never accepted here.
+403 — Authenticated without the admin role (tecnico, sales, user).
+429 — code AUTH_RATE_LIMITED: too many requests from this address. Nothing was
+      changed. See "Attempts" below.
+400 — Validation failed (newPassword missing, of the wrong type or out of range;
+      any other property, adminPassword included; a body that is not a JSON
+      object), or id is not a valid UUID. The `message` array names the rules,
+      never the values sent.
+404 — code USER_NOT_FOUND: user not found, or deleted.
+401 — The calling admin was deactivated, or its token superseded (its own
+      password changed, for example), while the request was being processed.
+403 — The calling admin lost the admin role while the request was being
+      processed.
+500 — The database failed: nothing was applied (password, tokens, sessions and
+      sockets are as they were). Retrying is safe.
+500 — code USER_REVOCATION_INCOMPLETE: the new password WAS saved, and the
+      previous tokens and live sessions are already invalid, but part of the
+      realtime revocation failed. Repeat the request (see Notes).
+```
+
+The last `401`/`403` are the first two checks repeated against the database at the
+moment of the change: an admin deactivated, demoted or signed out by another request
+in the meantime cannot complete it.
+
+Notes:
+A `204` is only sent when all of this is done, in this order:
+
+1. In ONE transaction: the account row and the calling admin's row are locked
+   (the same lock as `PATCH /auth/users/:id`), the admin is checked again with
+   its row locked (still active, still `admin`, same token generation), the new
+   password is stored (bcrypt, the format every password uses, so
+   `POST /auth/login` accepts it), the account's token generation is advanced,
+   and every live remote session of the account as a technician (`CONNECTING` or
+   `ACTIVE`) is closed with `endedBy: "SYSTEM"`; its support request becomes
+   `COMPLETED`. Either all of that commits or nothing does.
+2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted to
+   both sides of each closed session, and then every open `/technicians` socket
+   of the account is **force-closed**. Handshakes, joins and signaling messages
+   that were already in flight are refused. See "Password change" in
+   [REALTIME.md](REALTIME.md#password-change).
+
+After the `204`, for the account:
+
+* `POST /auth/login` with the previous password answers `401`; with the new one,
+  `200` if the account is active (`401` while it is inactive);
+* every token issued before answers `401` on every REST call, `GET /auth/check-status`
+  included (it cannot renew it), and on every Socket.IO handshake;
+* none of its earlier `/technicians` sockets is still connected;
+* its live remote session, if it had one, is `CLOSED` with `endedBy: "SYSTEM"`. The
+  tablet received `remote-session:closed`, and stays connected and `ONLINE`;
+* a `POST /remote-sessions` that was in progress with a previous token waits for
+  the change and answers `401`; one that committed first has its new session
+  closed by the change, with `SYSTEM`;
+* logging in with the new password brings nothing back. The closed session stays
+  `CLOSED`, and a new assistance needs a new support request accepted on the
+  tablet. Support requests `ASSIGNED` or `ACCEPTED` to the account that have no
+  session are left as they are, as with a deactivation: once logged in again, the
+  technician can still start the session of an `ACCEPTED` one.
+
+For the calling admin:
+
+* changing **another** account's password changes nothing for them: their token,
+  their sockets and their own assistances stay valid;
+* changing **their own** password invalidates their own tokens too, including the
+  one that sent this request, and closes their sockets (and their own live
+  session, if they were assisting as a technician). The `204` still arrives. The
+  web app must drop the stored token and go back to the login page, where the new
+  password works.
+
+Rules:
+
+```text
+admin, a tecnico / sales / user account     204
+admin, another admin's account              204: that admin is signed out everywhere
+admin, their own account                    204: signed out everywhere, this tab too
+admin, an inactive account                  204: still inactive; login answers 401
+                                            until it is reactivated, then the new
+                                            password works and the previous does not
+tecnico, sales or user calls the endpoint   403
+body with adminPassword (or any other       400, nothing changes
+property besides newPassword)
+newPassword equal to the current password   204: it is stored again and the
+                                            revocation is applied all the same
+```
+
+Concurrency:
+
+* Two admins changing the same account at the same time: the second waits for the
+  first. Both answer `204`, the password that stays is the one that committed
+  last, and every token issued before either change is invalid.
+* Two admins changing each other's password at the same time: the second one finds
+  its own token superseded and answers `401`. Exactly one change applies.
+* An admin deactivated (`PATCH /auth/users/:id`) or left without the `admin` role
+  while changing a password: `401` or `403`, and the account is not changed.
+* An admin whose own password changes (from another tab, or by another admin)
+  while one of their requests is in flight: that request answers `401` and
+  changes nothing.
+* A deactivation and a password change of the same account wait for each other on
+  the same row; both apply, in the order they commit.
+
+Attempts:
+10 in a row and then 10 per minute, per source address, the same figures as
+`POST /auth/login`. Every change hashes a password and revokes an account, and an
+administrator never needs more. They are counted once the token and the `admin`
+role have been accepted: requests answered `401` or `403` by those first checks do
+not count; `400`, `404` and `204` do. Over the limit, the answer is `429` with
+`code: AUTH_RATE_LIMITED` and `retryAfterSeconds`, the body described in
+[Public endpoints and attempts](#public-endpoints-and-attempts), and nothing
+changes.
+
+After `500 USER_REVOCATION_INCOMPLETE`:
+repeating the request is safe. It stores the password again (the same or another)
+and applies the whole revocation again; tokens the account obtained in between are
+invalidated too. If the admin changed their own password, their token is already
+invalid: they log in with the new password and repeat.
+
+What `remote_control_web` should do with each answer:
+
+```text
+204                             another account: report success. Nothing else changed
+                                (GET /auth/users returns the same item).
+                                Own account: drop the stored token, go to the login page.
+400                             show which field is wrong. Nothing changed.
+401                             the session is over, as on any endpoint.
+403                             a lost admin role, as on any administrative endpoint.
+404                             the account no longer exists: reload the list.
+429 AUTH_RATE_LIMITED           wait retryAfterSeconds.
+500 USER_REVOCATION_INCOMPLETE  the password is changed; offer to repeat.
+500 without a code              nothing changed; retrying is safe.
+```
+
+The new password reaches its user outside this system: the backend sends no email.
+There are no temporary passwords and no forced change at the next login. Only an
+`admin` can change a password through the API, its own included. Recovering access
+when no administrator can log in is still a console operation
+(`npm run reset:admin-password`).
+
+Every change is logged on the server with the time, the id of the account, the id of
+the admin and those of the closed sessions. The request body is never logged, nor
+any password, hash, email or token.
+
+## DELETE /auth/users/:id
+
+```text
+CLIENT: administrative (remote_control_web, admin only)
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+Deletes a user account: a technician, another administrator or an account without a
+technician role, active or inactive. It is for accounts that must not exist any more (a
+person who left, an account created by mistake). To suspend someone for a while,
+deactivate the account instead ([PATCH /auth/users/:id](#patch-authusersid)): **a deleted
+account cannot be restored through the API.**
+
+It is also a **revocation**, like a deactivation: when the request answers `204`, the
+account has lost every form of access (tokens, sockets, its live remote session).
+
+It is a **logical deletion**: the row stays in PostgreSQL, marked as deleted, so the
+history of assistances keeps pointing to it. See
+[What is deleted and what is kept](#what-is-deleted-and-what-is-kept-accounts).
+
+Path params:
+
+```text
+id — user UUID. Never the caller's own account.
+```
+
+Request:
+No body. The administrator who deletes is always the owner of the token; a body, if one
+is sent, is ignored.
+
+Response 204:
+No body.
+
+Errors, in the order they are checked:
+
+```text
+401 — Not authenticated: token missing, invalid, expired or superseded. A Device
+      JWT is never accepted here.
+403 — Authenticated without the admin role (tecnico, sales, user).
+400 — id is not a valid UUID.
+404 — code USER_NOT_FOUND: no account has that id, or it is already deleted.
+401 — The calling admin was deactivated or deleted, or its token superseded, while
+      the request was being processed.
+403 — The calling admin lost the admin role while the request was being processed.
+409 — code USER_SELF_DELETION: an admin tried to delete their own account.
+409 — code LAST_ACTIVE_ADMIN: no active administrator would be left.
+409 — code LAST_USER: no account would be left.
+500 — The database failed: nothing was applied (the account, its sessions, its
+      support requests and its connections are as they were). Retrying is safe.
+500 — code USER_REVOCATION_INCOMPLETE: the account WAS deleted, but part of the
+      realtime revocation failed. Repeat the request (see Notes).
+```
+
+Exact bodies of the errors with a code. Clients branch on `code`; `message` is not part
+of the contract.
+
+```json
+{ "statusCode": 404, "code": "USER_NOT_FOUND", "message": "User not found", "error": "Not Found" }
+```
+
+```json
+{ "statusCode": 409, "code": "USER_SELF_DELETION", "message": "An administrator cannot delete their own account", "error": "Conflict" }
+```
+
+```json
+{ "statusCode": 409, "code": "LAST_ACTIVE_ADMIN", "message": "The system must keep at least one active administrator", "error": "Conflict" }
+```
+
+```json
+{ "statusCode": 409, "code": "LAST_USER", "message": "The system must keep at least one account", "error": "Conflict" }
+```
+
+```json
+{ "statusCode": 500, "code": "USER_REVOCATION_INCOMPLETE", "message": "The change was saved, but realtime revocation could not be fully applied. Repeat the request.", "error": "Internal Server Error" }
+```
+
+`LAST_ACTIVE_ADMIN` and `LAST_USER` cannot be produced through the API with the current
+rules: the caller has to be an active `admin` (checked with its row locked) and is never
+the account deleted, so at least the caller remains. The backend checks them anyway,
+inside the transaction, so that this guarantee does not rest on those two rules alone.
+The web app handles them like any other `409` with a code: nothing changed.
+
+Notes:
+A `204` is only sent when all of this is done, in this order:
+
+1. In ONE transaction:
+   - the transaction takes the lock of the set of accounts: deletions and deactivations
+     of users never run at the same time, whichever accounts they touch;
+   - the account row and the calling admin's row are locked (the lock of
+     `PATCH /auth/users/:id` and of the password change), and the admin is checked
+     again: still active, still `admin`, same token generation;
+   - every live remote session of the account as a technician (`CONNECTING` or
+     `ACTIVE`) is closed with `endedBy: "SYSTEM"`; its support request becomes
+     `COMPLETED`;
+   - every support request `ASSIGNED` or `ACCEPTED` to the account that has no session
+     becomes `CANCELLED`, with `closedAt` set. `technicianId`, `assignedAt` and
+     `respondedAt` are kept;
+   - the account is marked deleted and inactive, its token generation is advanced and
+     its stored password is replaced by a value that matches no password.
+
+   Either all of that commits or nothing does.
+2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted to both
+   sides of each closed session, and then every open `/technicians` socket of the
+   account is **force-closed**. Handshakes, joins and signaling messages that were
+   already in flight are refused. See "User deletion" in
+   [REALTIME.md](REALTIME.md#user-deletion).
+
+After the `204`:
+
+* every REST call with any token of the account answers `401`, `GET /auth/check-status`
+  included, and so does every Socket.IO handshake;
+* `POST /auth/login` with its email answers `401`, the same answer as a wrong password;
+* `GET /auth/users` does not list it, and its id answers `404 USER_NOT_FOUND` on
+  `PATCH /auth/users/:id`, `PATCH /auth/users/:id/password` and `DELETE`: a deleted
+  account is never reactivated and never gets a password again;
+* its email is free: `POST /auth/register` can create a new account with it. The new
+  account has another id and inherits nothing;
+* a `POST /remote-sessions` that was in progress with its token waits for the deletion
+  and answers `401`; one that committed first has its session closed by the deletion,
+  with `SYSTEM`;
+* the tablets of the closed sessions received `remote-session:closed` and stay
+  connected and `ONLINE`;
+* the tablet of a cancelled support request receives **no event** (there is none for
+  this). It sees the change on its next read: `GET /support-requests/current` answers
+  `supportRequest: null`, and accepting, rejecting or cancelling it answers `409`. It can
+  ask for assistance again at once.
+
+### What is deleted and what is kept (accounts)
+
+| | |
+|---|---|
+| The account row | Kept, marked deleted: `id`, `email`, `fullName`, `roles` and dates stay. No endpoint returns it any more, except as the technician of the history |
+| Password | Replaced by a value that matches no password |
+| Tokens and sockets | Invalid from the `204` on |
+| Closed remote sessions | Kept, untouched. `GET /remote-sessions/history` keeps returning them with `technician: { id, name }`, and an `admin` can still filter by that `technicianId` |
+| Live remote session | Closed, `endedBy: "SYSTEM"`; its request `COMPLETED` |
+| Support requests | `ASSIGNED`/`ACCEPTED` without session: `CANCELLED`. `WAITING` ones have no technician and are not touched; terminal ones are not touched |
+
+Nothing is removed from PostgreSQL and no other account is affected.
+
+Concurrency:
+
+* Two admins deleting the same account at the same time: one `204`, the other
+  `404 USER_NOT_FOUND`.
+* Two admins deleting each other at the same time: one `204`, the other `401` (its own
+  account was deleted first). An active administrator always remains.
+* A deletion and a deactivation (`PATCH /auth/users/:id`), even of different accounts:
+  the second waits for the first, and then sees what the first did.
+* A deletion and a password change of the same account wait for each other on its row.
+
+After `500 USER_REVOCATION_INCOMPLETE`:
+the account is already deleted. Repeating the `DELETE` does not delete anything again: it
+applies the realtime revocation again and answers `404 USER_NOT_FOUND` once it is
+complete (or `500 USER_REVOCATION_INCOMPLETE` again if it fails again).
+
+What `remote_control_web` should do with each answer:
+
+```text
+204                              remove the account from the list (or read GET /auth/users again).
+404 USER_NOT_FOUND               it does not exist any more (another admin deleted it): reload the list.
+409 USER_SELF_DELETION           do not offer deleting one's own account.
+409 LAST_ACTIVE_ADMIN, LAST_USER show the message; nothing changed.
+400                              a malformed id; nothing changed.
+401                              the session is over, as on any endpoint.
+403                              a lost admin role, as on any administrative endpoint.
+500 USER_REVOCATION_INCOMPLETE   the account is deleted; offer to repeat.
+500 without a code               nothing changed; retrying is safe.
+```
+
+There is no limit of attempts: deleting does not hash anything, and an account is deleted
+only once.
+
+Every deletion is logged on the server with the time, the id of the account, the id of
+the admin and those of the closed sessions and cancelled requests. Never an email, a
+name, a password, a hash or a token.
+
 ---
 
 # Devices administration — Web
 
-Administrative device management. Protected as a whole with
-`@Auth(ValidRoles.admin, ValidRoles.tecnico)`.
+Reading devices is for `admin` and `tecnico`. Managing them — creating, editing,
+enabling, disabling, enrolling and deleting — is for `admin` only.
+
+A deleted device ([DELETE /devices/:id](#delete-devicesid)) does not exist for these
+routes: `GET /devices` does not list it and its id answers `404 DEVICE_NOT_FOUND`.
 
 The tablet never calls these routes.
 
 ## POST /devices
 
 ```text
-CLIENT: remote_control_web
+CLIENT: remote_control_web, admin only
 ```
 
 Authentication:
-User JWT — roles: `admin`, `tecnico`.
+User JWT — role: `admin`.
 
 Description:
 Registers a device. The backend generates `id` (UUID) and `publicId`
@@ -591,7 +1252,7 @@ Errors:
 ```text
 400 — Validation failed, or a unique constraint was violated.
 401 — Not authenticated.
-403 — Authenticated without role admin/tecnico.
+403 — Authenticated without the admin role.
 500 — A unique publicId could not be generated after several attempts.
 ```
 
@@ -618,8 +1279,8 @@ Authentication:
 User JWT — roles: `admin`, `tecnico`.
 
 Description:
-All devices, newest first (`createdAt DESC`). Each row carries its current
-`isOnline`.
+All devices that are not deleted, newest first (`createdAt DESC`). Each row carries
+its current `isOnline`.
 
 Request:
 No body, no query parameters.
@@ -764,14 +1425,14 @@ Backend restart:
 * The persisted timestamps survive. `isOnline` is rebuilt from the sockets that
   reconnect to the new process: every device reads `isOnline: false` until it
   reconnects, which writes a new `lastConnectedAt`.
-* If the process ends **without** closing its sockets (crash, `kill`, or a
-  `SIGINT`/`SIGTERM` — the production entry point does not enable Nest shutdown
-  hooks), no `lastDisconnectedAt` is written for the devices that were
+* When the application is closed in an orderly way (`SIGTERM` or `SIGINT`: a
+  deployment, `systemctl restart`), Socket.IO closes every socket first, their
+  `lastDisconnectedAt` are written, and the database connection is closed only
+  after those writes finish.
+* If the process ends **without** closing its sockets (crash, `SIGKILL`, power
+  loss), no `lastDisconnectedAt` is written for the devices that were
   connected. The backend does not reconcile this at startup and never invents a
   disconnection time: those devices show the last row of the table above.
-* When the application is closed in an orderly way (`app.close()`), Socket.IO
-  closes every socket first, their `lastDisconnectedAt` are written, and the
-  database connection is closed only after those writes finish.
 
 Single-instance deployment is assumed, as for `isOnline`.
 
@@ -780,8 +1441,10 @@ The device object embedded in support requests (`GET /support-requests`,
 fields.
 
 PostgreSQL schema: the two columns are `timestamp` (without time zone, like
-every other date of the schema) and nullable. With the current
-`synchronize: true`, the first start of this version runs exactly:
+every other date of the schema) and nullable. Outside production, where
+`synchronize` is on, the first start of that version runs exactly the following.
+In production the backend never changes the schema, so a migration has to do it
+first:
 
 ```sql
 ALTER TABLE "devices" ADD "lastConnectedAt" TIMESTAMP
@@ -832,7 +1495,7 @@ How to read it:
   re-enrollment (the last values stay visible; a re-enrolled device updates them
   with its new token).
 * The top-level `appVersion` is a **different** field: the version declared at
-  activation (`POST /device-enrollment/activate`) or edited by a technician.
+  activation (`POST /device-enrollment/activate`) or edited by an admin.
   Diagnostics never change it. For "which version is installed now", use
   `diagnostics.appVersion` when it is not `null`.
 * It is read-only for the API: `POST /devices` and `PATCH /devices/:id` reject
@@ -855,8 +1518,8 @@ publication the tablet sends right after connecting may therefore show only on
 the console's next read.
 
 PostgreSQL schema: five nullable columns on `devices` and one check constraint.
-With the current `synchronize: true`, the first start of this version runs
-exactly:
+Outside production the first start of that version runs exactly the following; in
+production a migration has to do it first:
 
 ```sql
 ALTER TABLE "devices" ADD "diagnosticsAppVersion" text
@@ -898,10 +1561,10 @@ Errors:
 400 — id is not a valid UUID.
 401 — Not authenticated.
 403 — Authenticated without role admin/tecnico.
-404 — Device not found.
+404 — code DEVICE_NOT_FOUND: device not found, or deleted.
 ```
 
-## PATCH /devices/:id
+## GET /devices/:id/applications
 
 ```text
 CLIENT: remote_control_web
@@ -909,6 +1572,140 @@ CLIENT: remote_control_web
 
 Authentication:
 User JWT — roles: `admin`, `tecnico`.
+
+Path params:
+
+```text
+id — device UUID
+```
+
+Description:
+The Balanzas Hook applications of one device, as its tablet last reported them with
+[PUT /device/applications](#put-deviceapplications): which are installed and with
+which version, which the tablet checked and did not find, and which it has no
+information about. The names come from the backend's private catalog
+([APPLICATION_CATALOG.md](APPLICATION_CATALOG.md)). The response **never** carries an
+Android package id (`packageId`): those stay between the tablet and the backend.
+
+Request:
+No body, no query parameters.
+
+Response 200 — the device has reported:
+
+```json
+{
+  "status": "REPORTED",
+  "reportedAt": "2026-12-23T15:04:12.345Z",
+  "applications": [
+    { "name": "AgroPen Hook", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "H1", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "Jaguar", "state": "NOT_DETECTED", "versionName": null, "versionCode": null },
+    { "name": "Jaguar BLE", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "Jaguar BT", "state": "INSTALLED", "versionName": "3.4.1", "versionCode": "18" },
+    { "name": "Platos Tester", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "ST Remoto", "state": "INSTALLED", "versionName": "5.1.1", "versionCode": "53" },
+    { "name": "ST7 Mixers", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "X1", "state": "UNKNOWN", "versionName": null, "versionCode": null }
+  ]
+}
+```
+
+(A tablet whose Asistencia remota checks three applications: two installed, one not
+found, and no information about the other six.)
+
+Response 200 — the device never reported:
+
+```json
+{
+  "status": "NEVER_REPORTED",
+  "reportedAt": null,
+  "applications": [
+    { "name": "AgroPen Hook", "state": "UNKNOWN", "versionName": null, "versionCode": null },
+    { "name": "H1", "state": "UNKNOWN", "versionName": null, "versionCode": null }
+  ]
+}
+```
+
+(…one `UNKNOWN` entry per catalog application.)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | `NEVER_REPORTED` or `REPORTED` | Whether the backend ever accepted an inventory from this device. |
+| `reportedAt` | ISO 8601 string, UTC, or `null` | When the backend **received** the inventory shown: the last check. `null` only with `NEVER_REPORTED`. It is the backend's clock, not the tablet's, and it does not say the device is connected (that is `isOnline` in `GET /devices/:id`). |
+| `applications` | array | **One entry per application of the catalog**, sorted by name, whether the device reported it or not. |
+| `applications[].name` | string | Commercial name, from the catalog at the time of this request. Unique in the response: use it as the key. |
+| `applications[].state` | `INSTALLED`, `NOT_DETECTED` or `UNKNOWN` | See below. |
+| `applications[].versionName` | string or `null` | The installed version (`versionName` on Android), e.g. `"3.4.1"`. Only with `INSTALLED`; `null` there means the tablet did not know it. Always `null` otherwise. |
+| `applications[].versionCode` | string or `null` | The build (`versionCode` on Android), as a decimal **string**, e.g. `"18"`. Same rules as `versionName`. |
+
+How to read it:
+
+| `status` | `state` | What to show |
+|---|---|---|
+| `NEVER_REPORTED` | every entry `UNKNOWN` | **No information**: the tablet never sent its applications (its Asistencia remota does not do it yet, or has not done it yet). It does **not** mean the tablet has none. |
+| `REPORTED` | `INSTALLED` | Installed, with `versionName` (`versionCode`) when they are not `null`. |
+| `REPORTED` | `NOT_DETECTED` | The tablet looked for it at `reportedAt` and did not find it. |
+| `REPORTED` | `UNKNOWN` | **No information** about that application: the Asistencia remota of that tablet does not check it (an older version that knows fewer applications). Never show it as not installed. |
+
+An **empty check** is `REPORTED` with no `INSTALLED` entry: the tablet checked and found
+none of the applications it can check. It is not the same as `NEVER_REPORTED`.
+
+Current data or a snapshot:
+
+* The states and versions are a **snapshot**: the last inventory the backend accepted,
+  taken at `reportedAt`. They are not live: an application installed or updated after
+  that shows only when the tablet reports again.
+* There is **no history**: every accepted inventory replaces the previous one entirely.
+  An application that is not checked any more becomes `UNKNOWN`.
+* The **names are current**: they come from the catalog when the request is served. A
+  corrected name shows on every device at once; a new catalog application appears as
+  `UNKNOWN` everywhere until each tablet reports it; one removed from the catalog
+  disappears from the response.
+
+What changes it, and what does not:
+
+| Event | The inventory |
+|---|---|
+| The tablet disconnects, loses its network, the backend restarts | Kept |
+| `PATCH /devices/:id` with `isActive: false` | Kept and readable here. The tablet cannot send a new one until it is enabled again |
+| `DELETE /devices/:id` | This endpoint answers `404 DEVICE_NOT_FOUND`, like every other one for that device. The rows stay in PostgreSQL |
+| Re-enrollment (`POST /devices/:id/enrollment` + activation on a tablet) | Kept, with its `reportedAt`, until the first inventory of the new installation replaces it entirely. Until then it describes the previous installation |
+| A new accepted inventory | Replaced entirely |
+
+Nothing else (support requests, remote sessions, diagnostics, presence) changes it, and
+it changes none of them. It authorizes nothing.
+
+No realtime event: an inventory arriving emits nothing on `/technicians`. Read this
+endpoint when showing the device, and on a manual refresh.
+
+Errors:
+
+```text
+400 — id is not a valid UUID.
+401 — Not authenticated, or a Device JWT.
+403 — Authenticated without role admin/tecnico.
+404 — code DEVICE_NOT_FOUND: device not found, or deleted.
+```
+
+Notes:
+`GET /devices` and `GET /devices/:id` do not carry the inventory: they are unchanged.
+This endpoint is one database read.
+
+PostgreSQL: two tables, `device_application_inventories` (one row per device that ever
+reported: `reportedAt`) and `device_applications` (one row per package of that inventory:
+`packageId`, `installed`, `versionName`, `versionCode`), both deleted in cascade only if
+the device row itself were deleted. Outside production the first start of the version
+creates them; production needs `migrations/20261223_device_application_inventory.up.sql`
+first ([migrations/README.md](../migrations/README.md)).
+
+## PATCH /devices/:id
+
+```text
+CLIENT: remote_control_web, admin only
+```
+
+Authentication:
+User JWT — role: `admin`.
 
 Description:
 Updates the administrative fields of a device. Only the properties present in
@@ -951,20 +1748,23 @@ Errors:
 ```text
 400 — Validation failed, id is not a valid UUID, or a unique constraint was violated.
 401 — Not authenticated.
-403 — Authenticated without role admin/tecnico.
-404 — Device not found.
+403 — Authenticated without the admin role.
+404 — code DEVICE_NOT_FOUND: device not found, or deleted (a deleted device is never
+      enabled again).
 500 — The database failed. Nothing was applied: the device keeps its previous
-      state, no session was closed and no connection was cut. Retrying is safe.
+      state, no session was closed, no activation code was invalidated and no
+      connection was cut. Retrying is safe.
 ```
 
 Notes:
 Setting `isActive: false` is a **revocation** of the device. When the request
 answers `200` the revocation is complete:
 
-1. In ONE transaction the device row is updated and every live remote session
-   of the device (`CONNECTING` or `ACTIVE`) is closed with
-   `endedBy: "SYSTEM"`; its support request becomes `COMPLETED`. Either all of
-   that commits or nothing does. Historical `CLOSED` sessions are not touched.
+1. In ONE transaction the device row is updated, every pending activation code
+   of the device is invalidated **for good**, and every live remote session of
+   the device (`CONNECTING` or `ACTIVE`) is closed with `endedBy: "SYSTEM"`; its
+   support request becomes `COMPLETED`. Either all of that commits or nothing
+   does. Historical `CLOSED` sessions are not touched.
 2. After the commit, `remote-session:closed` (`endedBy: "SYSTEM"`) is emitted
    to both sides of each closed session, and then every open Socket.IO
    connection of the device is **force-closed**, so it also becomes
@@ -979,6 +1779,11 @@ Authorization is not left to expire with the Device JWT. A deactivated device
 also stops passing `@DeviceAuth()`, so all its REST calls start failing with
 `401`. Its credential is **not** revoked: setting `isActive: true` again lets
 the same `deviceSecret` log in, but nothing of the previous sessions comes back.
+A credential a re-enrollment revoked stays revoked.
+
+Activation codes do not come back either: one issued before the deactivation answers
+`401` even if the device is enabled again before it expires. To enroll the device,
+generate another. (Until Backend Prompt 50 such a code worked again.)
 
 Repeating `isActive: false` on an inactive device is harmless: no session is
 closed and nothing is emitted. A body without `isActive: false` (renaming the
@@ -988,16 +1793,16 @@ inactive, in which case it is handled as above with nothing left to close.
 ## POST /devices/:id/enrollment
 
 ```text
-CLIENT: remote_control_web
+CLIENT: remote_control_web, admin only
 ```
 
 Authentication:
-User JWT — roles: `admin`, `tecnico`.
+User JWT — role: `admin`.
 
 Description:
-Generates the 6-digit activation code that the technician reads out to the user
-of the tablet. Issuing a new code **revokes every previous pending code** of
-that device.
+Generates the 6-digit activation code to type in the tablet, next to its
+`publicId`. Issuing a new code **revokes every previous pending code** of that
+device, so at most one is valid at any moment.
 
 Path params:
 
@@ -1022,10 +1827,12 @@ Response 201:
 Errors:
 
 ```text
-400 — id is not a valid UUID, or the device is not active and cannot be enrolled.
+400 — id is not a valid UUID, or the device is not active and cannot be enrolled
+      (also if it is deactivated while this request is being processed).
 401 — Not authenticated.
-403 — Authenticated without role admin/tecnico.
-404 — Device not found.
+403 — Authenticated without the admin role.
+404 — code DEVICE_NOT_FOUND: device not found, or deleted (also if it is deleted
+      while this request is being processed: no code is stored).
 ```
 
 Notes:
@@ -1034,7 +1841,179 @@ backend stores a bcrypt hash of it. It cannot be read again; a lost code means
 generating a new one.
 
 The code expires 30 minutes after it is issued, is single-use, and is
-invalidated after 5 failed activation attempts against it.
+invalidated after 5 failed activation attempts against it. Deactivating the device
+also invalidates it, for good: see [PATCH /devices/:id](#patch-devicesid).
+
+Generating, activating and deactivating the same device never overlap: each one waits
+for the other and then sees its result. A code issued just before a deactivation is
+invalidated by it, and a tablet that activates just before is left enrolled and
+deactivated.
+
+## DELETE /devices/:id
+
+```text
+CLIENT: remote_control_web, admin only
+```
+
+Authentication:
+User JWT — role: `admin`.
+
+Description:
+Deletes a device that must not exist any more, for example one registered twice by
+mistake instead of re-enrolling the tablet that already had a device. No other device is
+affected. To stop a device for a while, disable it instead
+([PATCH /devices/:id](#patch-devicesid) with `isActive: false`): **a deleted device
+cannot be restored, enabled or enrolled again through the API.**
+
+It is also a **revocation**: when the request answers `204`, nothing the tablet held
+(credential, Device JWT, activation codes, sockets) authenticates any more.
+
+It is a **logical deletion**: the row stays in PostgreSQL, marked as deleted, so the
+history keeps pointing to it with its `publicId` and name. See
+[What is deleted and what is kept](#what-is-deleted-and-what-is-kept-devices).
+
+A device with a remote assistance in progress is **not** deleted: `409`.
+
+Path params:
+
+```text
+id — device UUID
+```
+
+Request:
+No body.
+
+Response 204:
+No body.
+
+Errors, in the order they are checked:
+
+```text
+401 — Not authenticated. A Device JWT is never accepted here.
+403 — Authenticated without the admin role.
+400 — id is not a valid UUID.
+404 — code DEVICE_NOT_FOUND: no device has that id, or it is already deleted.
+409 — code DEVICE_ACTIVE_ASSISTANCE: the device has a remote session CONNECTING or
+      ACTIVE, or one of its support requests was being changed at that very moment.
+      Nothing was applied.
+500 — The database failed: nothing was applied (the device stays enabled, with its
+      credential, its codes, its support requests and its connections). Retrying is
+      safe.
+500 — code DEVICE_REVOCATION_INCOMPLETE: the device WAS deleted, but disconnecting it
+      in realtime did not finish. Repeat the request (see Notes).
+```
+
+Exact bodies of the errors with a code. Clients branch on `code`; `message` is not part
+of the contract.
+
+```json
+{ "statusCode": 404, "code": "DEVICE_NOT_FOUND", "message": "Device not found", "error": "Not Found" }
+```
+
+```json
+{ "statusCode": 409, "code": "DEVICE_ACTIVE_ASSISTANCE", "message": "The device has a remote assistance in progress; end it before deleting the device", "error": "Conflict" }
+```
+
+```json
+{ "statusCode": 500, "code": "DEVICE_REVOCATION_INCOMPLETE", "message": "The device was deleted, but realtime revocation could not be fully applied. Repeat the request.", "error": "Internal Server Error" }
+```
+
+`409 DEVICE_ACTIVE_ASSISTANCE`: end the assistance first (the technician finishes it,
+the tablet closes it, or the backend closes it with `SYSTEM`) and repeat. The same code
+answers, rarely, when one of the device's support requests is being changed by another
+request at that very moment (a session being created, the tablet cancelling): repeating
+after a moment gives the real answer. Support requests that are only open (`WAITING`,
+`ASSIGNED`, `ACCEPTED` without a session) do **not** block the deletion: they are
+cancelled by it.
+
+Notes:
+A `204` is only sent when all of this is done, in this order:
+
+1. In ONE transaction:
+   - the device row is locked (the lock of the deactivation, the enrollment, the
+     activation, the diagnostics and the support requests the tablet opens, so none of
+     them overlaps with the deletion);
+   - a remote session `CONNECTING` or `ACTIVE` of the device: `409`, nothing applied;
+   - its open support requests (`WAITING`, `ASSIGNED`, `ACCEPTED`) become `CANCELLED`,
+     with `closedAt` set. `technicianId`, `assignedAt` and `respondedAt` are kept;
+   - every pending activation code is invalidated for good, and the credential is
+     revoked;
+   - the device is marked deleted and `isActive` becomes `false`.
+
+   Either all of that commits or nothing does.
+2. After the commit: `support-request:queue-updated` for a cancelled `WAITING` request,
+   `support-request:updated` to the technician of a cancelled `ASSIGNED`/`ACCEPTED` one,
+   and then every open Socket.IO connection of the device is **force-closed**.
+   Handshakes and messages already in flight are refused. If the device was online, the
+   technicians receive one `device:presence-updated`. See "Device deletion" in
+   [REALTIME.md](REALTIME.md#device-deletion).
+
+After the `204`:
+
+* the tablet is disconnected (`io server disconnect`); a new handshake answers
+  `connect_error` with `DEVICE_AUTH_UNAUTHORIZED`, and every REST call with its Device
+  JWT answers `401`;
+* `POST /device-auth/login` with its `deviceSecret` answers
+  `401 DEVICE_CREDENTIAL_REJECTED`, for good: the tablet treats it as a lost enrollment,
+  as it already does, and can be enrolled into another device;
+* `POST /device-enrollment/activate` with any code issued for it answers `401`;
+* `GET /devices` does not list it, and its id answers `404 DEVICE_NOT_FOUND` on
+  `GET /devices/:id`, `PATCH /devices/:id`, `POST /devices/:id/enrollment` and `DELETE`;
+* its `publicId` is never given to another device;
+* a `POST /support-requests` the tablet sent while the deletion was running waits for it
+  and answers `401`; no open request of the deleted device is left behind.
+
+### What is deleted and what is kept (devices)
+
+| | |
+|---|---|
+| The device row | Kept, marked deleted and inactive: `id`, `publicId`, name, technical data and timestamps stay. No administrative endpoint returns it any more |
+| Credential and activation codes | Kept as rows, revoked: none authenticates again |
+| Closed remote sessions | Kept, untouched. `GET /remote-sessions/history` keeps returning them with `device: { id, publicId, name }`, and the `deviceId` filter still works |
+| Support requests | Open ones: `CANCELLED`. Terminal ones are not touched and keep appearing in `GET /support-requests`, with their `device` block |
+| Application inventory | Kept in PostgreSQL, not readable: `GET /devices/:id/applications` answers `404 DEVICE_NOT_FOUND` |
+
+Nothing is removed from PostgreSQL and no other device is affected.
+
+Duplicated device, the case this endpoint exists for:
+
+1. On the device that has to stay, generate a code
+   ([POST /devices/:id/enrollment](#post-devicesidenrollment)) and activate the tablet
+   with it.
+2. Delete the duplicate. If the tablet was still enrolled in the duplicate, it gets
+   `DEVICE_CREDENTIAL_REJECTED` and goes back to its enrollment screen, where step 1 can
+   be done afterwards.
+
+Concurrency:
+
+* A session being created and the deletion of its device: whichever reaches the device
+  first decides. The session is created and the `DELETE` answers
+  `409 DEVICE_ACTIVE_ASSISTANCE`; or the deletion wins, its support request is
+  `CANCELLED` and `POST /remote-sessions` answers `409`. A live session never remains on
+  a deleted device.
+* Two admins deleting the same device at the same time: one `204`, the other
+  `404 DEVICE_NOT_FOUND`.
+* A deletion and a deactivation, an enrollment code or an activation of the same device
+  wait for each other on its row.
+
+After `500 DEVICE_REVOCATION_INCOMPLETE`:
+the device is already deleted. Repeating the `DELETE` deletes nothing again: it closes the
+connections again and answers `404 DEVICE_NOT_FOUND` once that is complete (or `500` with
+the same code again if it fails again).
+
+What `remote_control_web` should do with each answer:
+
+```text
+204                             remove the device from the list (or read GET /devices again).
+404 DEVICE_NOT_FOUND            it does not exist any more: reload the list.
+409 DEVICE_ACTIVE_ASSISTANCE    an assistance is in progress: say so; offer to repeat once it ends.
+400, 401, 403                   as on any administrative endpoint.
+500 DEVICE_REVOCATION_INCOMPLETE the device is deleted; offer to repeat.
+500 without a code              nothing changed; retrying is safe.
+```
+
+Every deletion is logged on the server with the time, the id of the device, the id of the
+admin and those of the cancelled requests. Never the secret, a code, a hash or a token.
 
 ---
 
@@ -1099,6 +2078,8 @@ Errors:
 ```text
 400 — Validation failed (bad publicId format, code not 6 digits, unknown field).
 401 — Activation rejected.
+429 — code AUTH_RATE_LIMITED: too many attempts from this address. The code was
+      not checked and loses no attempt. See Public endpoints and attempts.
 ```
 
 Notes:
@@ -1107,8 +2088,8 @@ in secure storage; if it is lost the device has to be enrolled again. The
 backend keeps only a hash of it and never returns it again.
 
 `401` is deliberately undifferentiated: unknown `publicId`, inactive device,
-wrong code, expired code and already-used code all answer identically, so
-guessing cannot be used to probe the system.
+wrong code, expired code, invalidated code and already-used code all answer
+identically, so guessing cannot be used to probe the system.
 
 A successful activation on a device that already had a credential is a
 **re-enrollment**, and therefore a revocation of the previous credential:
@@ -1175,6 +2156,8 @@ Errors:
 ```text
 400 — Validation failed. No `code` field.
 401 — DEVICE_CREDENTIAL_REJECTED: the backend refused the device credential.
+429 — AUTH_RATE_LIMITED: too many attempts from this address. The credential
+      was not checked. See Public endpoints and attempts.
 500 — Unexpected server error, including the database being unreachable,
       timing out or failing a query. No `code` field.
 ```
@@ -1199,7 +2182,7 @@ and the backend checked the credential against it:
 
 ```text
 unknown deviceId
-device exists but isActive = false
+device exists but isActive = false (a deleted device is always inactive)
 device has no unrevoked credential
 deviceSecret does not match the active credential, including a secret from a
 credential that a re-enrollment has since replaced
@@ -1212,6 +2195,7 @@ When it is **not** sent:
 
 ```text
 400   validation failure (bad UUID, bad secret format, unknown field)
+429   too many attempts — the credential was not checked
 500   PostgreSQL unreachable, connection timeout, failed query,
       or any unexpected exception — the credential was not checked
 any   errors from every other endpoint, including a 401 from
@@ -1226,7 +2210,7 @@ What the tablet can conclude:
 401 without that code                      not a confirmed rejection; nothing
                                            can be concluded about the stored
                                            credential
-5xx, timeout, no response                  not a rejection
+429, 5xx, timeout, no response             not a rejection
 ```
 
 In none of the non-`200` cases is the tablet authenticated: holding a stored
@@ -1236,7 +2220,8 @@ does.
 A confirmed rejection is not necessarily permanent. Because the reasons are not
 disclosed, the tablet cannot tell a replaced credential (re-enrollment needed)
 from a deactivated device: if an admin reactivates the device, the **same**
-credential is accepted again.
+credential is accepted again. A deleted device (`DELETE /devices/:id`) never comes
+back: its credential is revoked and the device cannot be enabled again.
 
 The code is an application signal, not a proof of origin — see
 [Application error codes](#application-error-codes).
@@ -1516,6 +2501,222 @@ Limitations:
 
 ---
 
+# Device applications — Device
+
+Mounted under `/device/applications` and protected with `@DeviceAuth()`. The device and
+the credential always come from the Device JWT; the body accepts no identifier.
+
+## PUT /device/applications
+
+```text
+CLIENT: remote_control_device
+```
+
+Authentication:
+Device JWT. A User JWT (technician or admin) is rejected with `401`.
+
+Description:
+The tablet reports which Balanzas Hook applications it has installed, among the ones its
+version of Asistencia remota can check, and their versions. Each accepted inventory
+**replaces** the previous one of the device entirely. Technicians read it with
+[GET /devices/:id/applications](#get-devicesidapplications).
+
+It is informative only. It authorizes nothing, does not change presence, remote sessions,
+support requests, diagnostics or `updatedAt`, and emits no Socket.IO event.
+
+Request:
+
+```json
+{
+  "applications": [
+    { "packageId": "com.dramirez.jaguar2", "installed": true, "versionName": "3.4.1", "versionCode": "18" },
+    { "packageId": "com.dramirez.st.remoto", "installed": true, "versionName": "5.1.1", "versionCode": "53" },
+    { "packageId": "com.dramirez.yaguar", "installed": false }
+  ]
+}
+```
+
+| Field | Type | Required | Constraints |
+|---|---|---|---|
+| `applications` | array of objects | yes | 1–100 entries. No `packageId` may appear twice. |
+| `applications[].packageId` | string | yes | Android package name (`applicationId`): two or more segments separated by `.`, each starting with a letter and followed by letters, digits or `_`; at most 255 characters. **Must be in the backend catalog** (see below). |
+| `applications[].installed` | boolean | yes | `true`: found installed. `false`: checked and not found. JSON `true` / `false` only. |
+| `applications[].versionName` | string or `null` | no | Only with `installed: true`. 1–64 characters of one-line printable text, the same rule as `appVersion` in [POST /device/diagnostics](#post-devicediagnostics) (`"3.4.1"`, `"1.0.25-beta"`). Absent or `null`: unknown. |
+| `applications[].versionCode` | string or `null` | no | Only with `installed: true`. A **string** of decimal digits without leading zeros, at most 19 (`"18"`); a JSON number (`18`) is rejected. Absent or `null`: unknown. |
+
+What to send, every time:
+
+* **One entry per package that this version of Asistencia remota declares** in its
+  manifest (`<queries><package android:name="…"/></queries>`), and only those.
+* For each: `PackageManager.getPackageInfo(packageId, 0)`. If it answers, `installed:
+  true` with `versionName` (it may be `null` or empty on Android: send `null`, an empty
+  string is rejected) and `versionCode`
+  (`longVersionCode`, or `versionCode` before API 28, as a decimal string). If it throws
+  `NameNotFoundException`, `installed: false` with no version.
+* Never a package the version does not declare, a commercial name, a device id or a time.
+  A package the version does not declare is shown to technicians as `UNKNOWN` ("no
+  information"), which is the truth; leaving out one it **does** declare also makes it
+  `UNKNOWN`.
+
+Any property that is not in the table makes the whole request fail with `400`, including
+`name`, `deviceId`, `publicId` or `reportedAt`. There is no implicit conversion:
+`"true"` is not a boolean and `18` is not a `versionCode`.
+
+The packages: only those of the backend's private catalog are accepted
+([APPLICATION_CATALOG.md](APPLICATION_CATALOG.md)). The tablet is never sent the catalog;
+each version of Asistencia remota carries the packages it checks, and every one of them
+must be in the catalog when that version is released — see
+[Coordination with Asistencia remota](APPLICATION_CATALOG.md#coordination-with-asistencia-remota).
+
+Response 200 — stored:
+
+```json
+{
+  "applied": true,
+  "reportedAt": "2026-12-23T15:04:12.345Z"
+}
+```
+
+`reportedAt` is the backend's reception time of this inventory, now the one technicians
+see.
+
+Response 200 — superseded:
+
+```json
+{
+  "applied": false,
+  "reportedAt": "2026-12-23T15:04:12.468Z"
+}
+```
+
+`applied: false` means **nothing of this inventory was stored**, because the backend had
+already stored one it received **later** (see Ordering below); `reportedAt` is the
+reception time of that newer one. It is not an error and must not be retried.
+
+Neither response carries packages, names or anything of the catalog.
+
+Errors:
+
+```text
+400 — A field failed validation, an unknown property was sent, the list is empty
+      or has more than 100 entries, a packageId is repeated, a version comes with
+      installed: false, or the body is not a JSON object. Nothing was stored.
+400 — code DEVICE_APPLICATIONS_UNKNOWN_PACKAGE: one or more packages are not in
+      the backend catalog. Nothing was stored, not even the known ones.
+401 — Device JWT missing, invalid, expired or of the wrong type; a User JWT;
+      device deactivated or deleted; credential revoked by a re-enrollment. Also
+      when the deactivation or re-enrollment was confirmed while this request was
+      waiting to write: nothing was stored.
+413 — The body is larger than 100 kB. 100 entries at their maximum sizes take
+      less than 60 kB.
+429 — code DEVICE_APPLICATIONS_RATE_LIMITED: too many inventories from this
+      device. Nothing was stored.
+500 — The backend could not confirm the write (PostgreSQL unavailable or
+      failing). Treat it as not stored; sending it again is safe.
+```
+
+Only a `200` was processed, and only `applied: true` stored something.
+
+`DEVICE_APPLICATIONS_UNKNOWN_PACKAGE` body:
+
+```json
+{
+  "statusCode": 400,
+  "code": "DEVICE_APPLICATIONS_UNKNOWN_PACKAGE",
+  "message": "Unknown application packages",
+  "error": "Bad Request",
+  "unknownPackageIds": ["com.example.other"]
+}
+```
+
+`unknownPackageIds` repeats the packages of **this request** that the catalog does not
+have; it says nothing about the rest of the catalog. Sending the same inventory again
+fails the same way: it is a mismatch between this build of Asistencia remota and the
+backend, to be logged, not retried. The device's stored inventory stays as it was.
+
+The `401` carries no `code` and is handled like on every other Device JWT route: renew the
+token through `POST /device-auth/login`.
+
+`429` body:
+
+```json
+{
+  "statusCode": 429,
+  "code": "DEVICE_APPLICATIONS_RATE_LIMITED",
+  "message": "Too many application inventories",
+  "error": "Too Many Requests",
+  "retryAfterSeconds": 6
+}
+```
+
+`retryAfterSeconds` (integer, at least `1`) is when the next inventory would be accepted.
+There is no `Retry-After` header.
+
+Notes:
+
+Identity. The device whose inventory is replaced is the one of the Device JWT (`sub`),
+and the write is authorized by the credential of that token. Nothing in the URL or the
+body can point at another device.
+
+Replace, not merge:
+
+* the stored inventory becomes exactly this one: packages it does not carry are no longer
+  known (`UNKNOWN`), whatever an earlier inventory said;
+* sending the same inventory again is safe: it stores the same packages and moves
+  `reportedAt`;
+* `reportedAt` is taken from the **backend's clock** when it starts processing the
+  authenticated request.
+
+Ordering and concurrency:
+
+* Inventories of the same device are serialized on its database row. An inventory is
+  stored only if the stored one was not received **after** it. Since each one replaces
+  the previous entirely, the result is always the **last one received**, whatever order
+  they reach the database in.
+* One received earlier that reaches the database later (it waited for the row, the
+  network delayed it, the client retried) is discarded whole with `applied: false`.
+* Two received in the same millisecond cannot be ordered; the one that writes last wins.
+* A reader never sees half an inventory: the replacement is one transaction, and
+  `GET /devices/:id/applications` reads it in one statement.
+
+Revocation. As for diagnostics, the write re-checks the authorization when it writes:
+inside its transaction it locks the device row (`SELECT ... FOR NO KEY UPDATE`, the lock
+that deactivation, re-enrollment and deletion take first) and then re-reads that the
+device is active and that the token's credential is still the current one.
+
+* A deactivation, re-enrollment or deletion that committed before the inventory got the
+  row: `401`, nothing stored.
+* An inventory that got the row first is stored, and the revocation waits for it.
+* Revocation does not erase the stored inventory.
+
+Expected frequency (contract for `remote_control_device`):
+
+* send after every successful `POST /device-auth/login`, and when the tablet learns that
+  one of the packages it checks was installed, updated or removed, with a client-side
+  limit;
+* do not send on a timer, on Socket.IO heartbeats, per video frame or per remote-control
+  command;
+* the backend never asks for an inventory: there is no event for it.
+
+Server-side limit, per device: 10 inventories in a burst, then one every 6 s, in the
+memory of the backend instance (a restart resets it). On `429`, check again later and send
+the latest result.
+
+Older versions of Asistencia remota, which do not call this endpoint, are not affected:
+their devices stay `NEVER_REPORTED`.
+
+Failures. If PostgreSQL fails, the transaction is rolled back (the previous inventory
+stays whole) and the answer is `500`. The error is logged without the driver's message,
+the query or its parameters.
+
+Limitations:
+
+* only the last inventory is kept; there is no history;
+* the rate limit, like presence, assumes a single backend instance;
+* the order relies on the backend clock, as for diagnostics.
+
+---
+
 # Support requests — Device
 
 Mounted under the `/support-requests` prefix and protected as a whole with
@@ -1557,9 +2758,12 @@ Response 201:
 Errors:
 
 ```text
-401 — Not authenticated as a device.
-403 — The device is inactive. (Defensive check: `@DeviceAuth()` already rejects
-      an inactive device with 401, so this is not reachable in practice.)
+401 — Not authenticated as a device. Also when the device is deleted while this
+      request is being processed: the request waits for the deletion and stores
+      nothing.
+403 — The device is inactive. `@DeviceAuth()` already rejects an inactive device
+      with 401; this one answers when it is deactivated while this request is
+      being processed (the request waits for the deactivation and stores nothing).
 409 — The device already has an active support request.
 ```
 
@@ -1836,6 +3040,11 @@ The `device` block is present only in the technician-facing responses; the
 device-facing ones omit it, since the tablet already knows which device it is.
 
 `technician` never exposes the account email or the roles — only `id` and `name`.
+
+Requests of a deleted device, and requests a deleted technician handled, keep
+appearing here with their `device` and `technician` blocks as they were: they are
+history. Deleting a device or a technician never leaves one of its requests open:
+the open ones become `CANCELLED`.
 
 ## GET /support-requests/:id
 
@@ -2228,7 +3437,10 @@ The creation and the deactivation of the technician (`PATCH /auth/users/:id`)
 are serialized the same way on the technician's user row: if the deactivation
 commits first the creation answers `401`; if the creation commits first, the
 deactivation closes the new session with `endedBy: "SYSTEM"`. A live session
-never survives on a deactivated technician.
+never survives on a deactivated technician. A password change of the technician
+(`PATCH /auth/users/:id/password`) is serialized on the same row with the same
+outcome: `401` for a creation that waited for it, `SYSTEM` close for one that
+committed first.
 
 On success the backend emits `remote-session:created` to the device over
 Socket.IO, after the transaction commits. Delivery is best-effort; the tablet can
@@ -2496,6 +3708,11 @@ shift later pages by one. Clients that need a frozen listing should pin
 Sensitive data: the response contains no tokens, credentials, password hashes,
 emails, roles or `tokenVersion`; the query only reads the technician's `id` and
 `fullName` and the device's `id`, `publicId` and `name`.
+
+Deleted devices and accounts (`DELETE /devices/:id`, `DELETE /auth/users/:id`) keep
+their sessions here, with `device` and `technician` exactly as they were, and the
+`deviceId` and `technicianId` filters keep working with their ids. The history never
+loses a session because of a deletion.
 
 The literal path segment `history` is routed before `:id`, so it is never parsed
 as a session UUID.
@@ -2863,7 +4080,8 @@ WAITING     The tablet asked for assistance; no technician has taken it.
 ASSIGNED    A technician took it; the user has not answered yet.
 ACCEPTED    The user authorized that technician. Does NOT imply a session exists.
 REJECTED    The user refused the technician. Terminal.
-CANCELLED   The user withdrew the request. Terminal.
+CANCELLED   The user withdrew the request, or an admin deleted the device or the
+            assigned technician while it was open. Terminal.
 COMPLETED   A remote session existed and was closed. Terminal. Written only by
             the remote-session close path; no client can request it.
 ```
@@ -2893,11 +4111,33 @@ SYSTEM      Closed automatically by the backend: a CONNECTING session reached
             its TTL, an ACTIVE session lost a side for longer than the grace
             period, nobody recovered it after a backend restart, or one of its
             participants lost its authorization (device deactivated or
-            re-enrolled, technician deactivated through PATCH /auth/users/:id,
+            re-enrolled, technician deactivated through PATCH /auth/users/:id
+            or given a new password through PATCH /auth/users/:id/password,
             technician found inactive or without a technician role). No client
             can request it. See the automatic close and "Revocation" in
             REALTIME.md.
 ```
+
+### DeviceApplicationInventoryStatus
+
+```text
+NEVER_REPORTED  The backend never accepted an application inventory from the
+                device: no information at all.
+REPORTED        It has one, received at reportedAt.
+```
+
+Returned by `GET /devices/:id/applications`.
+
+### DeviceApplicationState
+
+```text
+INSTALLED     The last inventory found the application installed.
+NOT_DETECTED  The last inventory checked it and did not find it.
+UNKNOWN       No information: there is no inventory, or the last one did not
+              check this application. Never "not installed".
+```
+
+Returned by `GET /devices/:id/applications`.
 
 ### ValidRoles
 
@@ -2915,11 +4155,12 @@ user
 ### Device enrollment
 
 ```text
-1. POST   /devices                        (User JWT, admin|tecnico)
+1. POST   /devices                        (User JWT, admin)
           -> device with id + publicId, no credential yet
 
-2. POST   /devices/:id/enrollment         (User JWT, admin|tecnico)
-          -> enrollmentCode (6 digits, 30 min, single use), shown once
+2. POST   /devices/:id/enrollment         (User JWT, admin)
+          -> enrollmentCode (6 digits, 30 min, single use), shown once;
+             deactivating the device invalidates it
 
 3. POST   /device-enrollment/activate     (public, from the tablet)
           body: publicId + code (+ optional technical info)
