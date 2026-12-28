@@ -78,4 +78,21 @@ abstract final class FailureMessages {
       'No se pudieron leer los datos de activación de este dispositivo.',
     ServerFailure() => 'El servidor respondió con un error. Intentá de nuevo.',
   };
+
+  /// Changing the tablet's name. Only for an answer that says the change was
+  /// not saved; one without an answer is told apart before getting here.
+  static String forAlias(Failure failure) => switch (failure) {
+    ValidationFailure() =>
+      'El servidor no aceptó ese nombre. Revisalo e intentá de nuevo.',
+    AuthFailure() || NetworkFailure() =>
+      'El nombre no se guardó: no se pudo confirmar la autenticación con el '
+          'servidor. Intentá de nuevo.',
+    CredentialRejectedFailure() =>
+      'El servidor rechazó la credencial de este dispositivo.',
+    StorageFailure() =>
+      'No se pudieron leer los datos de activación de este dispositivo.',
+    NotFoundFailure() || ConflictFailure() || ServerFailure() =>
+      'El nombre no se guardó: el servidor respondió con un error. Intentá '
+          'más tarde.',
+  };
 }
