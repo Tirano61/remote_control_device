@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:remote_control_device/features/application_inventory/presentation/application_inventory_notice.dart';
-import 'package:remote_control_device/features/device/domain/entities/device_identity.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/realtime/device_realtime_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/widgets/brand_logo.dart';
+import 'package:remote_control_device/features/device/presentation/widgets/device_name_section.dart';
 import 'package:remote_control_device/features/remote_session/presentation/bloc/remote_session/remote_session_bloc.dart';
 import 'package:remote_control_device/features/remote_session/presentation/widgets/remote_session_panel.dart';
 import 'package:remote_control_device/features/support/presentation/widgets/support_panel.dart';
@@ -14,9 +14,7 @@ import 'package:remote_control_device/features/support/presentation/widgets/supp
 /// Only public information is rendered — never the `deviceSecret`, the Device
 /// JWT, or any identifier used as proof of anything.
 class ReadyPage extends StatelessWidget {
-  const ReadyPage({required this.device, super.key});
-
-  final DeviceIdentity device;
+  const ReadyPage({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -27,6 +25,7 @@ class ReadyPage extends StatelessWidget {
             padding: const EdgeInsets.all(24),
             child: ApplicationInventoryNoticeBelow(
               child: BrandLogoLayout(
+                belowLogo: const DeviceGivenNames(),
                 child: ConstrainedBox(
                   // 420 wide with the padding, as before the logo.
                   constraints: const BoxConstraints(maxWidth: 420 - 2 * 24),
@@ -36,9 +35,7 @@ class ReadyPage extends StatelessWidget {
                     children: [
                       const BrandTitle(),
                       const SizedBox(height: 24),
-                      _Field(label: 'Dispositivo', value: device.publicId),
-                      const SizedBox(height: 20),
-                      _Field(label: 'Nombre', value: device.name),
+                      const DeviceNameSection(),
                       const SizedBox(height: 20),
                       const _ConnectionField(),
                       const SizedBox(height: 28),
@@ -168,33 +165,6 @@ class _ConnectionField extends StatelessWidget {
           ],
         );
       },
-    );
-  }
-}
-
-class _Field extends StatelessWidget {
-  const _Field({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label.toUpperCase(),
-          style: theme.textTheme.labelSmall?.copyWith(
-            letterSpacing: 1.2,
-            color: theme.colorScheme.outline,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(value, style: theme.textTheme.headlineSmall),
-      ],
     );
   }
 }

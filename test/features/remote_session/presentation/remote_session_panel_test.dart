@@ -11,6 +11,7 @@ import 'package:remote_control_device/features/device/domain/usecases/renew_devi
 import 'package:remote_control_device/features/device/presentation/bloc/realtime/device_realtime_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/pages/ready_page.dart';
 import 'package:remote_control_device/features/device/presentation/widgets/brand_logo.dart';
+import 'package:remote_control_device/features/device/presentation/widgets/device_name_section.dart';
 import 'package:remote_control_device/features/remote_control/domain/remote_control_accessibility_client.dart';
 import 'package:remote_control_device/features/remote_control/presentation/bloc/remote_control_accessibility/remote_control_accessibility_bloc.dart';
 import 'package:remote_control_device/features/remote_control/presentation/widgets/remote_control_status.dart';
@@ -33,6 +34,7 @@ import 'package:remote_control_device/features/webrtc/presentation/bloc/webrtc_s
 import 'package:remote_control_device/core/result/result.dart';
 
 import '../../../fakes/manual_timers.dart';
+import '../../../fakes/device_alias_fakes.dart';
 import '../../../fakes/device_fakes.dart';
 import '../../../fakes/realtime_fakes.dart';
 import '../../../fakes/remote_control_fakes.dart';
@@ -140,7 +142,7 @@ void main() {
         value: remoteControlAccessibilityBloc,
       ),
     ],
-    child: const MaterialApp(home: ReadyPage(device: testIdentity)),
+    child: withAliasBloc(const MaterialApp(home: ReadyPage())),
   );
 
   Future<void> settle(WidgetTester tester) async {
@@ -900,6 +902,36 @@ void main() {
     );
     expect(find.byKey(RemoteSessionEndedPanel.retryButtonKey), findsNothing);
     expect(find.byKey(RemoteSessionPanel.closeButtonKey), findsNothing);
+  });
+
+  testWidgets('changing the tablet name leaves a live assistance alone, with '
+      'FINALIZAR still there while editing', (tester) async {
+    await pumpAccepted(tester);
+    remoteSessionRepository.currentResult = activeRemoteSession;
+    remoteSessionBloc.add(const RemoteSessionSyncRequested());
+    await settle(tester);
+    await establishPeerConnection(tester);
+
+    final session = remoteSessionBloc.state;
+    final webRtc = webRtcBloc.state;
+    final realtime = realtimeBloc.state;
+
+    await tester.ensureVisible(find.byKey(DeviceNameSection.editButtonKey));
+    await tester.tap(find.byKey(DeviceNameSection.editButtonKey));
+    await settle(tester);
+    expect(find.byKey(RemoteSessionPanel.closeButtonKey), findsOneWidget);
+    await tester.enterText(find.byKey(DeviceNameSection.fieldKey), 'Norte');
+    await settle(tester);
+    await tester.ensureVisible(find.byKey(DeviceNameSection.saveButtonKey));
+    await tester.tap(find.byKey(DeviceNameSection.saveButtonKey));
+    await settle(tester);
+
+    expect(find.text('Nombre guardado.'), findsOneWidget);
+    expect(find.text('Norte'), findsOneWidget);
+    expect(remoteSessionBloc.state, session);
+    expect(webRtcBloc.state, webRtc);
+    expect(realtimeBloc.state, realtime);
+    expect(find.byKey(RemoteSessionPanel.closeButtonKey), findsOneWidget);
   });
 
   // The T10A: 1200 x 1920 px at 248 dpi, below a 24 dp status bar and above a

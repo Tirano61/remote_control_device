@@ -29,12 +29,31 @@ void main() {
     );
   });
 
-  test('the flavor decides the signature, and only development uses debug', () {
+  test('the flavor decides the signature, and only production has a private one', () {
     expect(
       RegExp(
         r'signingConfig = signingConfigs\.getByName\("(\w+)"\)',
       ).allMatches(gradle).map((match) => match.group(1)),
-      ['debug', 'production'],
+      ['debug', 'debug', 'production'],
+    );
+  });
+
+  test('each flavor has its own application id', () {
+    // Fixed here because the merged manifests only show it after a build. A
+    // test copy is `--flavor lab`, never development with another id.
+    expect(
+      {
+        for (final match in RegExp(
+          r'create\("(\w+)"\) \{\s*dimension = "environment"[^}]*?'
+          r'applicationId = "([^"]*)"',
+        ).allMatches(gradle))
+          match.group(1): match.group(2),
+      },
+      {
+        'development': 'com.example.remote_control_device',
+        'lab': 'com.example.remote_control_device.lab',
+        'production': 'ar.com.balanzashook.remotecontrol',
+      },
     );
   });
 
@@ -69,5 +88,6 @@ void main() {
 
     expect(name('production'), 'Asistencia remota');
     expect(name('development'), 'DEV Asistencia remota');
+    expect(name('lab'), 'LAB Asistencia remota');
   });
 }

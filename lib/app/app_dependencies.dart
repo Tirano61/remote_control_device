@@ -14,10 +14,12 @@ import 'package:remote_control_device/features/application_inventory/data/platfo
 import 'package:remote_control_device/features/application_inventory/data/repositories/device_applications_repository_impl.dart';
 import 'package:remote_control_device/features/application_inventory/domain/repositories/device_applications_repository.dart';
 import 'package:remote_control_device/features/application_inventory/domain/services/installed_applications.dart';
+import 'package:remote_control_device/features/device/data/datasources/device_alias_remote_data_source.dart';
 import 'package:remote_control_device/features/device/data/datasources/device_auth_remote_data_source.dart';
 import 'package:remote_control_device/features/device/data/datasources/device_enrollment_remote_data_source.dart';
 import 'package:remote_control_device/features/device/data/datasources/platform_device_info_provider.dart';
 import 'package:remote_control_device/features/device/data/network/authenticated_device_request.dart';
+import 'package:remote_control_device/features/device/data/repositories/device_alias_repository_impl.dart';
 import 'package:remote_control_device/features/device/data/repositories/device_auth_repository_impl.dart';
 import 'package:remote_control_device/features/device/data/realtime/event_channel_network_availability_monitor.dart';
 import 'package:remote_control_device/features/device/data/realtime/socket_io_device_realtime_client.dart';
@@ -34,7 +36,9 @@ import 'package:remote_control_device/features/device/domain/usecases/authentica
 import 'package:remote_control_device/features/device/domain/usecases/check_device_status.dart';
 import 'package:remote_control_device/features/device/domain/usecases/enroll_device.dart';
 import 'package:remote_control_device/features/device/domain/usecases/load_device_credentials.dart';
+import 'package:remote_control_device/features/device/domain/usecases/read_device_identity.dart';
 import 'package:remote_control_device/features/device/domain/usecases/renew_device_token.dart';
+import 'package:remote_control_device/features/device/domain/usecases/save_device_alias.dart';
 import 'package:remote_control_device/features/device/domain/usecases/suspend_device_authorization.dart';
 import 'package:remote_control_device/features/diagnostics/data/datasources/device_diagnostics_remote_data_source.dart';
 import 'package:remote_control_device/features/diagnostics/data/platform/event_channel_battery_monitor.dart';
@@ -86,6 +90,8 @@ class AppDependencies {
     required this.suspendDeviceAuthorization,
     required this.authenticateDevice,
     required this.checkDeviceStatus,
+    required this.readDeviceIdentity,
+    required this.saveDeviceAlias,
     required this.renewDeviceToken,
     required this.realtimeChannel,
     required this.requestSupport,
@@ -174,6 +180,13 @@ class AppDependencies {
       tokenStore: tokenStore,
     );
 
+    final aliasRepository = DeviceAliasRepositoryImpl(
+      aliasDataSource: DeviceAliasRemoteDataSourceImpl(apiClient),
+      authDataSource: DeviceAuthRemoteDataSourceImpl(apiClient),
+      authenticatedRequest: authenticatedRequest,
+      tokenStore: tokenStore,
+    );
+
     return AppDependencies._(
       config: config,
       tokenStore: tokenStore,
@@ -188,6 +201,8 @@ class AppDependencies {
       suspendDeviceAuthorization: SuspendDeviceAuthorization(authRepository),
       authenticateDevice: authenticateDevice,
       checkDeviceStatus: CheckDeviceStatus(authRepository),
+      readDeviceIdentity: ReadDeviceIdentity(aliasRepository),
+      saveDeviceAlias: SaveDeviceAlias(aliasRepository),
       renewDeviceToken: renewDeviceToken,
       // Constructing it opens nothing: the socket is only built on connect().
       realtimeChannel:
@@ -299,6 +314,13 @@ class AppDependencies {
   final SuspendDeviceAuthorization suspendDeviceAuthorization;
   final AuthenticateDevice authenticateDevice;
   final CheckDeviceStatus checkDeviceStatus;
+
+  /// The name the user gives this tablet. Neither touches the session: a
+  /// failure here withdraws nothing, short of a confirmed rejection of the
+  /// credential.
+  final ReadDeviceIdentity readDeviceIdentity;
+  final SaveDeviceAlias saveDeviceAlias;
+
   final RenewDeviceToken renewDeviceToken;
 
   /// The single authenticated `/devices` socket.

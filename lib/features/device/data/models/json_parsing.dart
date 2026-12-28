@@ -9,6 +9,13 @@ extension ContractJson on Map<String, dynamic> {
     throw ServerApiException(debugDetail: 'missing or invalid field "$key"');
   }
 
+  /// A text the contract allows to be `null`, for something that is only shown:
+  /// absent, blank or of another type is `null` too, never a failed response.
+  String? optionalText(String key) {
+    final value = this[key];
+    return value is String && value.trim().isNotEmpty ? value : null;
+  }
+
   bool requireBool(String key) {
     final value = this[key];
     if (value is bool) return value;
