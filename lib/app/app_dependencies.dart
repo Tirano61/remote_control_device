@@ -9,6 +9,11 @@ import 'package:remote_control_device/core/network/api_client.dart';
 import 'package:remote_control_device/core/session/device_credential_revocation.dart';
 import 'package:remote_control_device/core/session/device_login_events.dart';
 import 'package:remote_control_device/core/session/device_token_store.dart';
+import 'package:remote_control_device/features/application_inventory/data/datasources/device_applications_remote_data_source.dart';
+import 'package:remote_control_device/features/application_inventory/data/platform/method_channel_installed_applications.dart';
+import 'package:remote_control_device/features/application_inventory/data/repositories/device_applications_repository_impl.dart';
+import 'package:remote_control_device/features/application_inventory/domain/repositories/device_applications_repository.dart';
+import 'package:remote_control_device/features/application_inventory/domain/services/installed_applications.dart';
 import 'package:remote_control_device/features/device/data/datasources/device_auth_remote_data_source.dart';
 import 'package:remote_control_device/features/device/data/datasources/device_enrollment_remote_data_source.dart';
 import 'package:remote_control_device/features/device/data/datasources/platform_device_info_provider.dart';
@@ -99,6 +104,8 @@ class AppDependencies {
     required this.loginEvents,
     required this.publishDeviceDiagnostics,
     required this.batteryMonitor,
+    required this.installedApplications,
+    required this.deviceApplicationsRepository,
   });
 
   /// [config] has no default: which backend this installation talks to is
@@ -116,6 +123,7 @@ class AppDependencies {
     NetworkAvailabilityMonitor? networkMonitor,
     BatteryMonitor? batteryMonitor,
     AppBuildSource? appBuildSource,
+    InstalledApplications? installedApplications,
   }) {
     final tokenStore = InMemoryDeviceTokenStore();
     final apiClient = ApiClient(config: config, tokenStore: tokenStore);
@@ -252,6 +260,16 @@ class AppDependencies {
           (Platform.isAndroid
               ? EventChannelBatteryMonitor()
               : const SilentBatteryMonitor()),
+      installedApplications:
+          installedApplications ??
+          (Platform.isAndroid
+              ? MethodChannelInstalledApplications()
+              : const NoInstalledApplications()),
+      deviceApplicationsRepository: DeviceApplicationsRepositoryImpl(
+        remoteDataSource: DeviceApplicationsRemoteDataSourceImpl(apiClient),
+        authenticatedRequest: authenticatedRequest,
+        tokenStore: tokenStore,
+      ),
     );
   }
 
@@ -354,4 +372,10 @@ class AppDependencies {
 
   /// Android's battery level and charging state, for diagnostics only.
   final BatteryMonitor batteryMonitor;
+
+  /// The Balanzas Hook applications on this tablet, and `PUT
+  /// /device/applications` to report them. When is
+  /// `ApplicationInventoryReporter`'s decision.
+  final InstalledApplications installedApplications;
+  final DeviceApplicationsRepository deviceApplicationsRepository;
 }

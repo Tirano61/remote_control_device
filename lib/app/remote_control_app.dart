@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:remote_control_device/app/app_dependencies.dart';
 import 'package:remote_control_device/app/app_theme.dart';
+import 'package:remote_control_device/app/application_inventory_coordinator.dart';
 import 'package:remote_control_device/app/device_gate.dart';
 import 'package:remote_control_device/app/device_realtime_coordinator.dart';
 import 'package:remote_control_device/app/diagnostics_coordinator.dart';
@@ -13,6 +14,7 @@ import 'package:remote_control_device/app/signaling_coordinator.dart';
 import 'package:remote_control_device/app/support_coordinator.dart';
 import 'package:remote_control_device/app/webrtc_coordinator.dart';
 import 'package:remote_control_device/core/async/android_elapsed_realtime_clock.dart';
+import 'package:remote_control_device/features/application_inventory/domain/application_inventory_reporter.dart';
 import 'package:remote_control_device/features/device/domain/realtime/heartbeat_watchdog.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/realtime/device_realtime_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/session/device_session_bloc.dart';
@@ -59,6 +61,7 @@ class _RemoteControlAppState extends State<RemoteControlApp>
   late final SignalingCoordinator _signalingCoordinator;
   late final WebRtcCoordinator _webRtcCoordinator;
   late final DiagnosticsCoordinator _diagnosticsCoordinator;
+  late final ApplicationInventoryCoordinator _inventoryCoordinator;
 
   @override
   void initState() {
@@ -176,6 +179,20 @@ class _RemoteControlAppState extends State<RemoteControlApp>
         log: _logDiagnostics,
       ),
     )..start();
+    // Secondary in the same way: read by nothing.
+    _inventoryCoordinator = ApplicationInventoryCoordinator(
+      sessionBloc: _sessionBloc,
+      realtimeBloc: _realtimeBloc,
+      loginEvents: dependencies.loginEvents,
+      reporter: ApplicationInventoryReporter(
+        applications: dependencies.installedApplications,
+        repository: dependencies.deviceApplicationsRepository,
+        log: _logInventory,
+        // In release builds too: a version the backend's catalog does not
+        // match has to be visible in the tablet's log.
+        warn: (message) => debugPrint('application inventory: $message'),
+      ),
+    )..start();
 
     _sessionBloc.add(const DeviceSessionStarted());
   }
@@ -184,12 +201,18 @@ class _RemoteControlAppState extends State<RemoteControlApp>
     if (kDebugMode) developer.log(message, name: 'diagnostics');
   }
 
+  static void _logInventory(String message) {
+    if (kDebugMode) developer.log(message, name: 'applications');
+  }
+
   /// Back in the foreground the tablet may have slept, and the watchdog's
   /// timer (on a clock that stops in deep sleep) may not have run: the age of
   /// the heartbeat is measured again now, before anything else happens.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _heartbeatWatchdog.checkNow();
+    if (state != AppLifecycleState.resumed) return;
+    _heartbeatWatchdog.checkNow();
+    _inventoryCoordinator.onAppResumed();
   }
 
   @override
@@ -198,6 +221,7 @@ class _RemoteControlAppState extends State<RemoteControlApp>
     // First: no publication starts, and none that lands does anything, once
     // the blocs it reads begin to close.
     _diagnosticsCoordinator.dispose();
+    _inventoryCoordinator.dispose();
     _webRtcCoordinator.dispose();
     _signalingCoordinator.dispose();
     _remoteSessionCoordinator.dispose();
