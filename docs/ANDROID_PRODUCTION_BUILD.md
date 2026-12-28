@@ -36,12 +36,41 @@ The development application kept its id and its signature: a build of this
 version updates the one already installed, which keeps its enrollment. Only its
 name changed.
 
-The Kotlin package (`namespace`) is `com.example.remote_control_device` in both.
+The Kotlin package (`namespace`) is `com.example.remote_control_device` in all of them.
 It names classes, not the application, so the production component is
 `ar.com.balanzashook.remotecontrol/com.example.remote_control_device.MainActivity`.
 
 `default-flavor: development` in `pubspec.yaml` is what keeps `flutter run` and
 `flutter build apk` working without `--flavor`.
+
+## Test copies: the lab flavor
+
+To try something on a tablet without touching the applications already on it:
+
+```bash
+flutter build apk --flavor lab --debug --dart-define=BACKEND_BASE_URL=http://192.168.0.10:3000
+```
+
+It is a development build called *LAB Asistencia remota*, with the id
+`com.example.remote_control_device.lab` and the debug signature. Android treats it
+as a third application, and uninstalling it takes nothing from the other two. It is
+for a disposable backend, and is refused with the production one.
+
+**Never change the `applicationId` of `development` to get a copy.** The tests of
+`android_screen_capture_test.dart` read the merged manifests that the last builds
+left in `build/`. A copy built as development leaves its manifest there, undoing the
+edit does not remove it, and the suite fails until development is built again.
+`lab` writes to `labDebug`, `labProfile` and `labRelease`, which no test reads.
+Three things hold that:
+
+- Gradle refuses to package `development` with another id;
+- `production_build_files_test.dart` fixes the id of each flavor;
+- if a foreign manifest is there anyway, the test says which file it is and which
+  build replaces it.
+
+Those manifests are as old as the last build of their flavor: after changing a
+manifest or a plugin, build before trusting the tests. Without a build they are
+skipped, not passed.
 
 ## What stops a wrong build
 
@@ -57,6 +86,8 @@ in seconds, with the reason, and leaves no APK.
 | keystore not found, wrong password, wrong alias, damaged file | says which of them |
 | the Android debug keystore, or an expired certificate | refused |
 | `config/production.json` without `--flavor production` | refused: it would be a development application |
+| `development` with another application id | refused: test copies are `--flavor lab` |
+| `lab` with the production backend | refused |
 | `--flavor production` with `--debug` or `--profile` | that build does not exist. Flutter explains it badly: it asks for a `--flavor` |
 
 Every APK, development included, is also refused if the Balanzas Hook packages it

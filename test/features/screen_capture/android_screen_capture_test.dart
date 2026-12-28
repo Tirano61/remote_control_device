@@ -96,7 +96,14 @@ void main() {
       test('belongs to its own application', () async {
         final xml = await merged.readAsString();
 
-        expect(xml, contains('package="$applicationId"'));
+        expect(
+          RegExp(r'package="([^"]*)"').firstMatch(xml)?.group(1),
+          applicationId,
+          reason:
+              '${merged.path} was left by a build with another application id. '
+              'Test copies are built with --flavor lab, which writes '
+              'elsewhere. To replace this one: $command',
+        );
         // Two installations cannot share the authority of a provider: Android
         // would refuse the second one.
         for (final authority in RegExp(

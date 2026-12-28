@@ -22,7 +22,7 @@ val keyProperties = Properties().apply {
 fun keyProperty(name: String): String? = keyProperties.getProperty(name)?.takeIf { it.isNotBlank() }
 
 android {
-    // The package of the Kotlin classes and of R, the same in both flavors. It is not the
+    // The package of the Kotlin classes and of R, the same in every flavor. It is not the
     // application id: that one is below, and is what Android tells installations apart by.
     namespace = "com.example.remote_control_device"
     compileSdk = flutter.compileSdkVersion
@@ -57,7 +57,7 @@ android {
         }
     }
 
-    // Two applications that can live on the same tablet, each with its own storage, Keystore
+    // Three applications that can live on the same tablet, each with its own storage, Keystore
     // keys and enrollment.
     flavorDimensions += "environment"
     productFlavors {
@@ -68,6 +68,14 @@ android {
             // Unchanged since before the flavors existed, like its signature: an installed
             // development application is updated in place and keeps its enrollment.
             applicationId = "com.example.remote_control_device"
+            signingConfig = signingConfigs.getByName("debug")
+        }
+        // The copy installed to try something on a tablet without touching the other two. A
+        // flavor and not an edited applicationId: Gradle writes it to directories of its own
+        // (labDebug), so it never replaces the development outputs that the tests read.
+        create("lab") {
+            dimension = "environment"
+            applicationId = "com.example.remote_control_device.lab"
             signingConfig = signingConfigs.getByName("debug")
         }
         create("production") {
@@ -206,12 +214,12 @@ fun productionSigningProblems(): List<String> {
     }
 }
 
-/** A development application built with the production configuration is a mistake, not a choice. */
-fun developmentDefineProblems(defines: Map<String, String>): List<String> {
+/** Any other application built with the production configuration is a mistake, not a choice. */
+fun developmentDefineProblems(defines: Map<String, String>, flavor: String): List<String> {
     val environment = defines["APP_ENVIRONMENT"].orEmpty()
     if (environment.isEmpty() || environment == "development") return emptyList()
     return listOf(
-        "APP_ENVIRONMENT=$environment no corresponde al flavor development. " +
+        "APP_ENVIRONMENT=$environment no corresponde al flavor $flavor. " +
             "Para produccion falta --flavor production.",
     )
 }
@@ -247,6 +255,27 @@ fun applicationPackageProblems(): List<String> {
     return problems
 }
 
+/** A test copy is for disposable backends: production has its own application. */
+fun labBackendProblems(defines: Map<String, String>): List<String> =
+    if (defines["BACKEND_BASE_URL"]?.trim()?.trimEnd('/') == productionBackendBaseUrl) {
+        listOf("El flavor lab no se compila contra el backend de produccion.")
+    } else {
+        emptyList()
+    }
+
+/**
+ * Changing the id of development by hand to get a test copy leaves its manifest in the outputs
+ * of development, where the tests take it for the real one. That id is the namespace.
+ */
+fun developmentIdProblems(): List<String> {
+    val id = android.productFlavors.getByName("development").applicationId
+    if (id == android.namespace) return emptyList()
+    return listOf(
+        "El applicationId de development es $id y tiene que ser ${android.namespace}. " +
+            "Para una copia de prueba usa --flavor lab.",
+    )
+}
+
 fun stopIfAny(problems: List<String>, flavor: String) {
     if (problems.isEmpty()) return
     throw GradleException(
@@ -267,6 +296,7 @@ afterEvaluate {
     val production = packagingTasks("ProductionRelease")
     val development =
         packagingTasks("DevelopmentDebug", "DevelopmentProfile", "DevelopmentRelease")
+    val lab = packagingTasks("LabDebug", "LabProfile", "LabRelease")
 
     gradle.taskGraph.whenReady {
         if (production.any { hasTask(it) }) {
@@ -278,8 +308,16 @@ afterEvaluate {
         }
         if (development.any { hasTask(it) }) {
             stopIfAny(
-                developmentDefineProblems(dartDefines()) + applicationPackageProblems(),
+                developmentIdProblems() + developmentDefineProblems(dartDefines(), "development") +
+                    applicationPackageProblems(),
                 "development",
+            )
+        }
+        if (lab.any { hasTask(it) }) {
+            stopIfAny(
+                developmentDefineProblems(dartDefines(), "lab") + labBackendProblems(dartDefines()) +
+                    applicationPackageProblems(),
+                "lab",
             )
         }
     }

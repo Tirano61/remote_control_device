@@ -35,6 +35,9 @@ Two Android flavors, which are two applications that can live on the same tablet
 | Signature | Android debug key | private keystore (`android/key.properties`) |
 | Backend | any, with `--dart-define` | `https://api-soporte.balanzashook.com.ar` only |
 
+A third flavor, `lab`, is the test copy that can be installed next to them without
+touching either; never change the id of `development` for that.
+
 Signing, building, checking, installing, updating and numbering the production
 APK: [docs/ANDROID_PRODUCTION_BUILD.md](docs/ANDROID_PRODUCTION_BUILD.md).
 

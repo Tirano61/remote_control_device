@@ -2,7 +2,8 @@ import 'package:flutter/services.dart' show appFlavor;
 import 'package:remote_control_device/core/config/app_config.dart';
 
 /// Build profile, chosen at compile time with `--dart-define=APP_ENVIRONMENT=`
-/// and tied to the Android flavor of the same name.
+/// and tied to the Android flavor of the same name. The `lab` flavor, a test
+/// copy with its own application id, is a development build too.
 ///
 /// * `development` — the default when the define is absent: no
 ///   `BACKEND_BASE_URL` means the emulator's host machine, and any URL (a LAN
@@ -35,6 +36,7 @@ class BuildDefines {
     webRtcStunUrl: String.fromEnvironment(webRtcStunUrlName),
   );
 
+  static const String labFlavor = 'lab';
   static const String appEnvironmentName = 'APP_ENVIRONMENT';
   static const String backendBaseUrlName = 'BACKEND_BASE_URL';
   static const String webRtcStunUrlName = 'WEBRTC_STUN_URL';
@@ -101,7 +103,10 @@ BuildConfiguration resolveBuildConfiguration(BuildDefines defines) {
   }
 
   final flavor = defines.flavor ?? AppEnvironment.development.name;
-  if (flavor != environment.name) {
+  final flavorEnvironment = flavor == BuildDefines.labFlavor
+      ? AppEnvironment.development.name
+      : flavor;
+  if (flavorEnvironment != environment.name) {
     return InvalidBuildConfiguration([
       'El flavor $flavor no corresponde al entorno ${environment.name}. '
           'Producción se compila con --flavor production y '

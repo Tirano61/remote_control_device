@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A test copy next to the other two applications. "LAB" goes first for the reason "DEV" does:
+     see src/development. -->
+<resources>
+    <string name="app_name">LAB Asistencia remota</string>
+    <string name="remote_control_accessibility_label">LAB Control remoto de asistencia</string>
+</resources>
