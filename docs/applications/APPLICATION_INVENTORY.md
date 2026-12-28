@@ -172,8 +172,25 @@ real.
 Production APK built and inspected: nine packages in `<queries>`, the same
 permissions as before.
 
-**Not done: nothing ran on a tablet.** The real `PackageManager` answers, the
-install/update/remove broadcasts and the notice on a real screen are pending.
+### On a physical T10A (Android 16)
+
+A release build of this branch with its own application id, next to the untouched
+production app; a disposable backend (141925b) on the LAN, and one extra dummy package
+in both catalogs to install, update and remove.
+
+- First inventory: the nine packages, with the versions and codes `dumpsys package`
+  shows. TeamFlow and the debug variants on the same tablet were not sent.
+- The dummy installed, updated during a connection cut, and uninstalled: each change
+  reached the backend by itself, the last one as `NOT_DETECTED`.
+- Reconnection without changes: nothing sent.
+- With the inventory answering `503` (three failed sends, a retry pending): request,
+  PERMITIR, capture consent, `ACTIVE`, video and the `home` and `back` commands worked.
+  With the service back, the next opening of the app sent the inventory.
+- The notice is complete on both screens, in portrait.
+
+Not observed there: a send failing at the very moment of an active session, an answer
+that never comes (`hang`), landscape, the production APK of this branch, and
+remote_control_web (the technician was the harness).
 
 ## Limitations
 
