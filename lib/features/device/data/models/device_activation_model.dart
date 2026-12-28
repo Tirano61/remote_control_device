@@ -9,6 +9,7 @@ import 'package:remote_control_device/features/device/domain/entities/device_act
 ///   "deviceId": "550e8400-...",
 ///   "publicId": "384-729-142",
 ///   "name": "Tablet Tolva 01",
+///   "alias": "Balanza Planta Norte",
 ///   "deviceSecret": "<opaque base64url secret>"
 /// }
 /// ```
@@ -19,6 +20,7 @@ class DeviceActivationModel {
     required this.publicId,
     required this.name,
     required this.deviceSecret,
+    this.alias,
   });
 
   factory DeviceActivationModel.fromJson(Map<String, dynamic> json) =>
@@ -27,6 +29,7 @@ class DeviceActivationModel {
         deviceId: json.requireString('deviceId'),
         publicId: json.requireString('publicId'),
         name: json.requireString('name'),
+        alias: json.optionalText('alias'),
         deviceSecret: json.requireString('deviceSecret'),
       );
 
@@ -34,6 +37,7 @@ class DeviceActivationModel {
   final String deviceId;
   final String publicId;
   final String name;
+  final String? alias;
   final String deviceSecret;
 
   DeviceActivation toEntity() => DeviceActivation(
@@ -41,6 +45,7 @@ class DeviceActivationModel {
     deviceId: deviceId,
     publicId: publicId,
     name: name,
+    alias: alias,
     deviceSecret: deviceSecret,
   );
 
