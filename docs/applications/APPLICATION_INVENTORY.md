@@ -31,7 +31,7 @@ about its own list.
 
 | Asistencia remota | Checks |
 |---|---|
-| 1.1.0+2 (first with inventory) | `com.dramirez.agropen_hook`, `com.dramirez.haciendawifi`, `com.dramirez.jaguar2`, `com.dramirez.jaguarblewifi`, `com.dramirez.nueveplatoscestari`, `com.dramirez.st.remoto`, `com.dramirez.st7mixer`, `com.dramirez.st_hacienda_palermo`, `com.dramirez.yaguar` |
+| 1.1.0+2 (first with inventory), 1.2.0+3 | `com.dramirez.agropen_hook`, `com.dramirez.haciendawifi`, `com.dramirez.jaguar2`, `com.dramirez.jaguarblewifi`, `com.dramirez.nueveplatoscestari`, `com.dramirez.st.remoto`, `com.dramirez.st7mixer`, `com.dramirez.st_hacienda_palermo`, `com.dramirez.yaguar` |
 
 The whole catalog. TeamFlow and the `.debug` variants are not in it, and a test
 keeps them out.

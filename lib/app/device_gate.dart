@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:remote_control_device/app/app_dependencies.dart';
+import 'package:remote_control_device/features/device/presentation/bloc/alias/device_alias_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/enrollment/enrollment_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/bloc/session/device_session_bloc.dart';
 import 'package:remote_control_device/features/device/presentation/pages/connection_error_page.dart';
@@ -33,7 +34,18 @@ class DeviceGate extends StatelessWidget {
           DeviceSessionReEnrolling() => _enrollment(
             onCancel: () => add(const DeviceSessionReEnrollmentCancelled()),
           ),
-          DeviceSessionReady(:final device) => ReadyPage(device: device),
+          DeviceSessionReady(:final device) => BlocProvider(
+            // Lives as long as the main screen does, so what is being typed
+            // survives a rotation, and goes with the authorisation. A key per
+            // identity: another device, or a newer answer, starts afresh.
+            key: ValueKey(device),
+            create: (_) => DeviceAliasBloc(
+              device: device,
+              readDeviceIdentity: dependencies.readDeviceIdentity,
+              saveDeviceAlias: dependencies.saveDeviceAlias,
+            ),
+            child: const ReadyPage(),
+          ),
           DeviceSessionCredentialRefused() => CredentialRefusedPage(
             onRetry: () => add(const DeviceSessionRetryRequested()),
             onReEnroll: () => add(const DeviceSessionReEnrollmentRequested()),

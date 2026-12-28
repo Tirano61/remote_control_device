@@ -62,21 +62,43 @@ class BrandLogo extends StatelessWidget {
 /// the height, and a logo on top would push FINALIZAR below the edge of the
 /// screen; beside it, the content keeps the height it had without the logo.
 class BrandLogoLayout extends StatelessWidget {
-  const BrandLogoLayout({required this.child, super.key});
+  const BrandLogoLayout({required this.child, this.belowLogo, super.key});
 
   /// The page's own content, constrained to its own width.
   final Widget child;
 
+  /// Goes under the logo when the logo is beside [child], where it costs
+  /// [child] no height. Not shown otherwise: the page puts it in [child].
+  final Widget? belowLogo;
+
+  /// Whether the logo is beside the content rather than above it.
+  static bool isBeside(BuildContext context) =>
+      MediaQuery.orientationOf(context) == Orientation.landscape;
+
+  static const double _besideMaxWidth = 200;
   static const double _gapBelow = 8;
   static const double _gapBeside = 48;
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.orientationOf(context) == Orientation.landscape) {
+    if (isBeside(context)) {
       return Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const BrandLogo(),
+          if (belowLogo case final belowLogo?)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: _besideMaxWidth),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const BrandLogo(),
+                  const SizedBox(height: _gapBelow),
+                  belowLogo,
+                ],
+              ),
+            )
+          else
+            const BrandLogo(),
           const SizedBox(width: _gapBeside),
           Flexible(child: child),
         ],

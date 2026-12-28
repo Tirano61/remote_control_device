@@ -321,7 +321,7 @@ graph with the policy's numbers shrunk (settle 0.5 s, interval 2 s, backoff
 
 ### Physical tablet (T10A `LSTT10M2026081504`, Android 16)
 
-A test build with its own `applicationId`
+A test build with its own `applicationId` (today: `--flavor lab`)
 (`com.example.remote_control_device.p48test`, `--build-name=1.4.8
 --build-number=48`), enrolled as a new device of the isolated backend through
 the VS Code dev tunnel (port 3010, Public) → relay → backend. The usual app was

@@ -23,6 +23,7 @@ import 'package:remote_control_device/features/support/domain/usecases/request_s
 import 'package:remote_control_device/features/support/presentation/bloc/support/support_bloc.dart';
 import 'package:remote_control_device/features/support/presentation/widgets/support_panel.dart';
 
+import 'fakes/device_alias_fakes.dart';
 import 'fakes/device_fakes.dart';
 import 'fakes/realtime_fakes.dart';
 import 'fakes/remote_session_fakes.dart';
@@ -111,7 +112,7 @@ void main() {
             BlocProvider<SupportBloc>.value(value: supportBloc),
             BlocProvider<RemoteSessionBloc>.value(value: remoteSessionBloc),
           ],
-          child: const MaterialApp(home: ReadyPage(device: testIdentity)),
+          child: withAliasBloc(const MaterialApp(home: ReadyPage())),
         ),
       );
       supportBloc.add(const SupportSyncRequested());

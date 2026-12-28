@@ -88,12 +88,12 @@ void main() {
     );
   });
 
-  test('both flavors use the one icon of main', () {
+  test('every flavor uses the one icon of main', () {
     expect(
       File('android/app/src/main/AndroidManifest.xml').readAsStringSync(),
       contains('android:icon="@mipmap/ic_launcher"'),
     );
-    for (final flavor in ['development', 'production']) {
+    for (final flavor in ['development', 'lab', 'production']) {
       final directory = Directory('android/app/src/$flavor');
       final icons = directory
           .listSync(recursive: true)

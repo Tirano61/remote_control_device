@@ -35,6 +35,9 @@ Two Android flavors, which are two applications that can live on the same tablet
 | Signature | Android debug key | private keystore (`android/key.properties`) |
 | Backend | any, with `--dart-define` | `https://api-soporte.balanzashook.com.ar` only |
 
+A third flavor, `lab`, is the test copy that can be installed next to them without
+touching either; never change the id of `development` for that.
+
 Signing, building, checking, installing, updating and numbering the production
 APK: [docs/ANDROID_PRODUCTION_BUILD.md](docs/ANDROID_PRODUCTION_BUILD.md).
 
@@ -131,6 +134,9 @@ then the credential is kept and only authorisation is withdrawn; any other
 `401`, a redirect (never followed), a 5xx or a timeout leaves the device
 enrolled and retrying. See
 [docs/device_auth/AUTH_ERRORS.md](docs/device_auth/AUTH_ERRORS.md).
+
+The name the user gives the tablet, and what happens when a save gets no answer:
+[docs/device_auth/DEVICE_ALIAS.md](docs/device_auth/DEVICE_ALIAS.md).
 
 Support requests, remote sessions, signaling and WebRTC are in place too. During
 an assistance the technician sees the remote screen (MediaProjection) and can send

@@ -21,7 +21,7 @@ void main() {
 
   group('development', () {
     test('with no define at all it is what it always was', () {
-      for (final flavor in [null, 'development']) {
+      for (final flavor in [null, 'development', 'lab']) {
         final config = valid(
           BuildDefines(flavor: flavor),
           AppEnvironment.development,
@@ -50,7 +50,7 @@ void main() {
     });
 
     test('is not built with the production configuration', () {
-      for (final flavor in [null, 'development']) {
+      for (final flavor in [null, 'development', 'lab']) {
         expect(
           problems(
             BuildDefines(
