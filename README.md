@@ -132,6 +132,9 @@ then the credential is kept and only authorisation is withdrawn; any other
 enrolled and retrying. See
 [docs/device_auth/AUTH_ERRORS.md](docs/device_auth/AUTH_ERRORS.md).
 
+The name the user gives the tablet, and what happens when a save gets no answer:
+[docs/device_auth/DEVICE_ALIAS.md](docs/device_auth/DEVICE_ALIAS.md).
+
 Support requests, remote sessions, signaling and WebRTC are in place too. During
 an assistance the technician sees the remote screen (MediaProjection) and can send
 `tap`, `swipe`, `back`, `home`, `recents` and `set_text` (AccessibilityService).
