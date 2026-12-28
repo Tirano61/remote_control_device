@@ -59,6 +59,10 @@ in seconds, with the reason, and leaves no APK.
 | `config/production.json` without `--flavor production` | refused: it would be a development application |
 | `--flavor production` with `--debug` or `--profile` | that build does not exist. Flutter explains it badly: it asks for a `--flavor` |
 
+Every APK, development included, is also refused if the Balanzas Hook packages it
+checks, the ones it declares in `<queries>` and the backend's catalog do not match:
+[APPLICATION_INVENTORY.md](applications/APPLICATION_INVENTORY.md#what-catches-a-difference).
+
 There is no fallback to the debug signature: the flavor decides the signature, and
 production only knows the private one.
 

@@ -122,6 +122,19 @@ The backend must run with `DEVICE_JWT_EXPIRES_IN` equal to
 `DIAGNOSTICS_JWT_TTL_S`. The test creates, enrolls and finally deactivates a
 device of its own: run it only against a disposable backend.
 
+### Application inventory
+
+`test/integration/application_inventory_isolated_test.dart` needs no relay: it makes
+its own network faults. It runs against a real backend on a disposable PostgreSQL,
+with `DEVICE_JWT_EXPIRES_IN` equal to `INVENTORY_JWT_TTL_S`, and creates and
+deactivates a device of its own:
+
+```bash
+INVENTORY_HARNESS=1 INVENTORY_ADMIN_EMAIL=... INVENTORY_ADMIN_PASSWORD=... \
+INVENTORY_BACKEND=http://127.0.0.1:3200 INVENTORY_JWT_TTL_S=20 \
+flutter test test/integration/application_inventory_isolated_test.dart
+```
+
 ## Heartbeat watchdog (Prompt 42)
 
 `half_open_relay.js` is a plain TCP relay with no dependencies. While a
