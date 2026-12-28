@@ -216,6 +216,37 @@ fun developmentDefineProblems(defines: Map<String, String>): List<String> {
     )
 }
 
+/**
+ * The Balanzas Hook applications are written in three files, and a difference would be silent on
+ * the tablet: a package checked but not declared in <queries> looks not installed, and one the
+ * backend does not know makes it refuse the whole inventory. The catalog may have more packages
+ * than this version checks. See docs/applications/APPLICATION_INVENTORY.md.
+ */
+fun applicationPackageProblems(): List<String> {
+    fun read(path: String): String = rootProject.file(path).readText()
+
+    val declared = Regex("""<package\s+android:name="([^"]+)"""")
+        .findAll(read("app/src/main/AndroidManifest.xml")).map { it.groupValues[1] }.toSet()
+    val checked = Regex("""^\s*"([\w.]+)",\s*$""", RegexOption.MULTILINE)
+        .findAll(
+            read(
+                "app/src/main/kotlin/com/example/remote_control_device/HookApplicationPackages.kt",
+            ),
+        ).map { it.groupValues[1] }.toSet()
+    val catalog = Regex("""^\| `(\w+(?:\.\w+)+)` \|""", RegexOption.MULTILINE)
+        .findAll(
+            read("../docs/backend/APPLICATION_CATALOG.md")
+                .substringAfter("## Current entries").substringBefore("### Evidence"),
+        ).map { it.groupValues[1] }.toSet()
+
+    val problems = mutableListOf<String>()
+    if (checked.isEmpty()) problems += "No se encontro ningun paquete en HookApplicationPackages.kt."
+    (checked - declared).forEach { problems += "$it se consulta y no esta en <queries>." }
+    (declared - checked).forEach { problems += "$it esta en <queries> y no se consulta." }
+    (checked - catalog).forEach { problems += "$it no esta en el catalogo del backend." }
+    return problems
+}
+
 fun stopIfAny(problems: List<String>, flavor: String) {
     if (problems.isEmpty()) return
     throw GradleException(
@@ -239,10 +270,17 @@ afterEvaluate {
 
     gradle.taskGraph.whenReady {
         if (production.any { hasTask(it) }) {
-            stopIfAny(productionDefineProblems(dartDefines()) + productionSigningProblems(), "production")
+            stopIfAny(
+                productionDefineProblems(dartDefines()) + productionSigningProblems() +
+                    applicationPackageProblems(),
+                "production",
+            )
         }
         if (development.any { hasTask(it) }) {
-            stopIfAny(developmentDefineProblems(dartDefines()), "development")
+            stopIfAny(
+                developmentDefineProblems(dartDefines()) + applicationPackageProblems(),
+                "development",
+            )
         }
     }
 }

@@ -8,9 +8,9 @@ import io.flutter.embedding.engine.FlutterEngine
  * The Flutter activity, and a place to register channels — nothing more.
  *
  * It registers the bridges for screen capture, for the accessibility service, for the default
- * network's comings and goings ([NetworkAvailabilityChannel]) and for the battery the diagnostics
- * report ([BatteryStatusChannel]). They are wired
- * here because this is where a `BinaryMessenger` first exists, and they are unwired again when
+ * network's comings and goings ([NetworkAvailabilityChannel]), for the battery the diagnostics
+ * report ([BatteryStatusChannel]) and for the Balanzas Hook applications that are installed
+ * ([ApplicationInventoryChannel]). They are wired here because this is where a `BinaryMessenger` first exists, and they are unwired again when
  * the engine goes, so a handler never outlives the engine it answers on.
  *
  * Two contexts, on purpose. The consent dialog needs *this* activity — it is shown with
@@ -25,6 +25,7 @@ class MainActivity : FlutterActivity() {
     private var remoteControlChannel: RemoteControlAccessibilityChannel? = null
     private var networkAvailabilityChannel: NetworkAvailabilityChannel? = null
     private var batteryStatusChannel: BatteryStatusChannel? = null
+    private var applicationInventoryChannel: ApplicationInventoryChannel? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -47,9 +48,14 @@ class MainActivity : FlutterActivity() {
         batteryStatusChannel = BatteryStatusChannel(applicationContext).also {
             it.attachTo(flutterEngine.dartExecutor.binaryMessenger)
         }
+        applicationInventoryChannel = ApplicationInventoryChannel(applicationContext).also {
+            it.attachTo(flutterEngine.dartExecutor.binaryMessenger)
+        }
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        applicationInventoryChannel?.detach()
+        applicationInventoryChannel = null
         batteryStatusChannel?.detach()
         batteryStatusChannel = null
         networkAvailabilityChannel?.detach()

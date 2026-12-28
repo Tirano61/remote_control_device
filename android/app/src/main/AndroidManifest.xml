@@ -93,5 +93,21 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+
+        <!-- The Balanzas Hook applications whose presence and version are reported to support
+             (docs/applications/APPLICATION_INVENTORY.md). One by one, never QUERY_ALL_PACKAGES:
+             Android keeps every other application hidden from this one.
+
+             The same list as HookApplicationPackages.kt, and every entry in the backend's
+             catalog. The build stops if they differ. -->
+        <package android:name="com.dramirez.agropen_hook" />
+        <package android:name="com.dramirez.haciendawifi" />
+        <package android:name="com.dramirez.jaguar2" />
+        <package android:name="com.dramirez.jaguarblewifi" />
+        <package android:name="com.dramirez.nueveplatoscestari" />
+        <package android:name="com.dramirez.st.remoto" />
+        <package android:name="com.dramirez.st7mixer" />
+        <package android:name="com.dramirez.st_hacienda_palermo" />
+        <package android:name="com.dramirez.yaguar" />
     </queries>
 </manifest>
