@@ -188,8 +188,19 @@ in both catalogs to install, update and remove.
   With the service back, the next opening of the app sent the inventory.
 - The notice is complete on both screens, in portrait.
 
-Not observed there: a send failing at the very moment of an active session, an answer
-that never comes (`hang`), landscape, the production APK of this branch, and
+A second run the same day, 1.1.0 (2), with the session `ACTIVE` and sending video:
+
+| | |
+| --- | --- |
+| dummy installed, backend answering `503` | send failed 6 s later |
+| retry after 1 min, never answered | session, video and commands went on |
+| backend back, next retry 75 s later | `applied: true`, dummy `INSTALLED` 1.0.0 (1) |
+| dummy uninstalled after the session | `NOT_DETECTED` 39 s later |
+
+Over those two and a half minutes the technician received 519 frames and lost no
+packet, and the seven commands (`home`, `back`, `recents`) were acknowledged.
+
+Not observed there: landscape, the production APK of this branch, and
 remote_control_web (the technician was the harness).
 
 ## Limitations
