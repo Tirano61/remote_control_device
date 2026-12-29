@@ -217,8 +217,11 @@ remote_control_web (the technician was the harness).
 1.2.2+5, the same list: production APK built and inspected. 27 packages in `<queries>`,
 the same permissions as the 1.2.0 (3) production APK, and the production signature.
 
-Not done: a real backend with this catalog, and a physical tablet.
-None of the eighteen new applications has been seen detected on a device.
+That APK on the physical T10A (Android 16), installed over 1.2.0 (3), with the production
+backend and remote_control_web: the enrollment and the accessibility service were kept,
+Feed Manga (`com.balanzashook.feedmanga`), installed afterwards, appeared in the console,
+and so did the applications that are not installed. The console was read by the owner.
+Of the eighteen new applications, only Feed Manga has been seen detected on a device.
 
 ## Limitations
 
