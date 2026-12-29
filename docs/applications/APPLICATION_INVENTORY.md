@@ -32,7 +32,7 @@ about its own list.
 | Asistencia remota | Checks |
 |---|---|
 | 1.1.0+2 (first with inventory), 1.2.0+3 | `com.dramirez.agropen_hook`, `com.dramirez.haciendawifi`, `com.dramirez.jaguar2`, `com.dramirez.jaguarblewifi`, `com.dramirez.nueveplatoscestari`, `com.dramirez.st.remoto`, `com.dramirez.st7mixer`, `com.dramirez.st_hacienda_palermo`, `com.dramirez.yaguar` |
-| 1.2.1+4 | the nine above and `com.balanzashook.feedmanga`, `com.darioramirez.st456_administrador`, `com.dramirez.balanzagarra`, `com.dramirez.certificaciones`, `com.dramirez.cuatroplatosejes`, `com.dramirez.g1.ble`, `com.dramirez.h1_elite`, `com.dramirez.hookgpsscan`, `com.dramirez.jaguarakron`, `com.dramirez.jaguarbleombu`, `com.dramirez.st407administrador`, `com.dramirez.st457_wifi`, `com.dramirez.stonemixer`, `com.dramirez.tg30arg`, `com.example.dramirez.garrraspuertoserie`, `com.example.garra_ble_flutter_apk`, `com.example.rotoenfardadora_ble_wifi`, `st455.wifi_celdainalambricaysmarttv` |
+| 1.2.1+4, 1.2.2+5 | the nine above and `com.balanzashook.feedmanga`, `com.darioramirez.st456_administrador`, `com.dramirez.balanzagarra`, `com.dramirez.certificaciones`, `com.dramirez.cuatroplatosejes`, `com.dramirez.g1.ble`, `com.dramirez.h1_elite`, `com.dramirez.hookgpsscan`, `com.dramirez.jaguarakron`, `com.dramirez.jaguarbleombu`, `com.dramirez.st407administrador`, `com.dramirez.st457_wifi`, `com.dramirez.stonemixer`, `com.dramirez.tg30arg`, `com.example.dramirez.garrraspuertoserie`, `com.example.garra_ble_flutter_apk`, `com.example.rotoenfardadora_ble_wifi`, `st455.wifi_celdainalambricaysmarttv` |
 
 The whole catalog. TeamFlow and the `.debug` variants are not in it, and a test
 keeps them out.
