@@ -15,14 +15,32 @@ package com.example.remote_control_device
  */
 object HookApplicationPackages {
     val ids: List<String> = listOf(
+        "com.balanzashook.feedmanga",
+        "com.darioramirez.st456_administrador",
         "com.dramirez.agropen_hook",
+        "com.dramirez.balanzagarra",
+        "com.dramirez.certificaciones",
+        "com.dramirez.cuatroplatosejes",
+        "com.dramirez.g1.ble",
+        "com.dramirez.h1_elite",
         "com.dramirez.haciendawifi",
+        "com.dramirez.hookgpsscan",
         "com.dramirez.jaguar2",
+        "com.dramirez.jaguarakron",
+        "com.dramirez.jaguarbleombu",
         "com.dramirez.jaguarblewifi",
         "com.dramirez.nueveplatoscestari",
         "com.dramirez.st.remoto",
+        "com.dramirez.st407administrador",
+        "com.dramirez.st457_wifi",
         "com.dramirez.st7mixer",
         "com.dramirez.st_hacienda_palermo",
+        "com.dramirez.stonemixer",
+        "com.dramirez.tg30arg",
         "com.dramirez.yaguar",
+        "com.example.dramirez.garrraspuertoserie",
+        "com.example.garra_ble_flutter_apk",
+        "com.example.rotoenfardadora_ble_wifi",
+        "st455.wifi_celdainalambricaysmarttv",
     )
 }

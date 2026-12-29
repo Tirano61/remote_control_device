@@ -100,14 +100,32 @@
 
              The same list as HookApplicationPackages.kt, and every entry in the backend's
              catalog. The build stops if they differ. -->
+        <package android:name="com.balanzashook.feedmanga" />
+        <package android:name="com.darioramirez.st456_administrador" />
         <package android:name="com.dramirez.agropen_hook" />
+        <package android:name="com.dramirez.balanzagarra" />
+        <package android:name="com.dramirez.certificaciones" />
+        <package android:name="com.dramirez.cuatroplatosejes" />
+        <package android:name="com.dramirez.g1.ble" />
+        <package android:name="com.dramirez.h1_elite" />
         <package android:name="com.dramirez.haciendawifi" />
+        <package android:name="com.dramirez.hookgpsscan" />
         <package android:name="com.dramirez.jaguar2" />
+        <package android:name="com.dramirez.jaguarakron" />
+        <package android:name="com.dramirez.jaguarbleombu" />
         <package android:name="com.dramirez.jaguarblewifi" />
         <package android:name="com.dramirez.nueveplatoscestari" />
         <package android:name="com.dramirez.st.remoto" />
+        <package android:name="com.dramirez.st407administrador" />
+        <package android:name="com.dramirez.st457_wifi" />
         <package android:name="com.dramirez.st7mixer" />
         <package android:name="com.dramirez.st_hacienda_palermo" />
+        <package android:name="com.dramirez.stonemixer" />
+        <package android:name="com.dramirez.tg30arg" />
         <package android:name="com.dramirez.yaguar" />
+        <package android:name="com.example.dramirez.garrraspuertoserie" />
+        <package android:name="com.example.garra_ble_flutter_apk" />
+        <package android:name="com.example.rotoenfardadora_ble_wifi" />
+        <package android:name="st455.wifi_celdainalambricaysmarttv" />
     </queries>
 </manifest>
