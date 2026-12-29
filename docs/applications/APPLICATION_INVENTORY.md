@@ -214,7 +214,10 @@ remote_control_web (the technician was the harness).
 - development debug APK built, so the Gradle check ran, and inspected: 27 packages in
   `<queries>`, and the same permissions as the 1.1.0 (2) development APK.
 
-Not done: a real backend with this catalog, a physical tablet, and the production APK.
+1.2.2+5, the same list: production APK built and inspected. 27 packages in `<queries>`,
+the same permissions as the 1.2.0 (3) production APK, and the production signature.
+
+Not done: a real backend with this catalog, and a physical tablet.
 None of the eighteen new applications has been seen detected on a device.
 
 ## Limitations
